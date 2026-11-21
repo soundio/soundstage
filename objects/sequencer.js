@@ -44,10 +44,13 @@ export default class Sequencer extends StageObject {
         Playable.prototype.start.call(this, time);
 
         const transport = this.transport;
-        const events = id ?
+        const source = id ?
             this.sequences.find(matches({ id })) :
-            this.events ;
-        const sequence = new Sequence(this.events, this.input(0));
+            this ;
+
+        if (!source) throw new Error('Sequencer.start() sequence id ' + id + ' not found in .sequences');
+
+        const sequence = new Sequence(source.events, this.input(0));
 
         // Maintain a registry of playing sequences
         const sequences = this.#sequences[id] || (this.#sequences[id] = []);
@@ -67,19 +70,19 @@ export default class Sequencer extends StageObject {
     }
 
     stop(time, id) {
-        if (id) {
+        if (id !== undefined) {
             if (this.#sequences[id]) {
+                // Sequence.stop() takes a transport location (beat), not a time
+                const location = this.transport.beatAtTime(time);
                 let n = -1, sequence;
-                while (sequence = this.#sequences[id][++n]) sequence.stop(this.stopTime);
+                while (sequence = this.#sequences[id][++n]) sequence.stop(location);
             }
 
             return this;
         }
 
-console.log('Sequencer.stop()', this.stopTime);
         Playable.prototype.stop.call(this, time);
-        const transport = this.transport;
-        for (id in this.#sequences) this.stop(transport.beatAtTime(this.stopTime), id);
+        for (id in this.#sequences) this.stop(this.stopTime, id);
         return this;
     }
 }

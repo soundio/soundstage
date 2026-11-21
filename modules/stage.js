@@ -9,7 +9,7 @@ import * as nodes     from './nodes.js';
 import AudioObject    from './audio-object.js';
 import Sequencer      from '../objects/sequencer.js';
 import { createContext } from './context.js';
-import { isAudioParam } from './param.js';
+//import { isAudioParam } from './param.js';
 import { log }        from './log.js';
 
 

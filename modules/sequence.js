@@ -3,8 +3,8 @@ import id      from 'fn/id.js';
 import matches from 'fn/matches.js';
 import noop    from 'fn/noop.js';
 import Stream  from 'fn/stream/stream.js';
-import Events, { isRateEvent, toTypeNumber }  from '../modules/events.js';
-import { beatAtLocation, locationAtBeat } from '../modules/transport/location.js';
+import Events, { indexAtBeat, isRateEvent, toTypeNumber }  from '../modules/events.js';
+import { beatAtLocation, locationAtBeat } from 'sequence/modules/location.js';
 
 
 const define = Object.defineProperties;
@@ -15,42 +15,43 @@ function stop(sequencer, sequence) {
     return sequencer;
 }
 
-function readRateEvents(sequencer, rates, events, l2, i) {
-    // Read last rate event
-    const br = rates[rates.length - 4];
+/*
+readRates(rates, events)
+Rebuilds `rates`, a flat array of `[beat, curve, value, duration]` automation
+events as understood by sequence/modules/location.js, from all rate events in
+`events`. Soundstage type numbers (set, linear, exponential, target, curve)
+coincide with sequence CURVES numbers (step, linear, exponential, target,
+curve), so types are copied straight across. Ramps are preserved: the curve
+type of a rate event describes the curve *arriving* at it, which is what
+location.js expects.
 
-    // Get event location
-    let location = sequencer.locationAtBeat(br);
-    let type;
+TODO: 'hold' is not yet converted to a step at the running rate, as
+SequenceIterator's readRateEvents() does. Share that code once it is exported
+from sequence/.
+*/
 
-    // If it was before the end of this frame
-    if (location < l2) {
-        // Advance n past it
-        i = i - Events.SIZE;
-        while (events[i += Events.SIZE] < br || (events[i] === br && !isRateEvent(events, i)));
+function readRates(rates, events) {
+    rates.length = 0;
+    rates.push(0, Events.TYPENUMBERS.set, 1, 0);
 
-        // Read rate events into rates
-        i = i - Events.SIZE;
-        while ((i += Events.SIZE) < events.length) {
-            // Ignore non-rate events
-            if (!isRateEvent(events, i)) continue;
-
-            // Get type number
-            type = toTypeNumber(events[i + 1]);
-
-            // Read rate event into rates and get location at beat, re-route to set
-            rates.push(events[i], 0, events[i + 2], events[i + 3]);
-            location = sequencer.locationAtBeat(events[i]);
-
-            // Rate event is beyond end of frame
-            if (l2 < location) {
-                // If event is not a ramp truncate rates back down
-                if (type !== Events.TYPENUMBERS.linear && type !== Events.TYPENUMBERS.exponential) rates.length -= 4;
-                // Make like a tree
-                break;
+    let i = 0;
+    while (i < events.length) {
+        if (isRateEvent(events, i)) {
+            // A rate event at beat 0 replaces the default rate
+            if (events[i] === 0 && rates.length === 4) {
+                rates[1] = toTypeNumber(events[i + 1]);
+                rates[2] = events[i + 2];
+                rates[3] = events[i + 3];
+            }
+            else {
+                rates.push(events[i], toTypeNumber(events[i + 1]), events[i + 2], events[i + 3]);
             }
         }
+
+        i += Events.SIZE;
     }
+
+    return rates;
 }
 
 export default class Sequence extends Stream {
@@ -58,7 +59,8 @@ export default class Sequence extends Stream {
     // then loop over it (in Sequencer), as you cannot rely on
     // `events[n] !== undefined` to end a loop
     #buffer = Events.from([], 32);
-    #rates  = [];
+    #rates  = [0, Events.TYPENUMBERS.set, 1, 0];
+    #ratesVersion;
 
     constructor(events, distributor, transform = id) {
         super();
@@ -79,9 +81,16 @@ export default class Sequence extends Stream {
         if (frame.b2 < this.startLocation) return;
 
         const events = this.events;
-        const rates  = this.#rates;
         const distributor = this.distributor;
         let buffer = this.#buffer;
+
+        // Rebuild rates when events have changed. Where events carry no
+        // .version we cannot know whether they changed, so rebuild every frame
+        // to be sure live changes to rate events are honoured.
+        if (events.version === undefined || events.version !== this.#ratesVersion) {
+            readRates(this.#rates, events);
+            this.#ratesVersion = events.version;
+        }
 
         // Find frame start location
         const l1 = frame.b1 < this.startLocation ?
@@ -91,20 +100,17 @@ export default class Sequence extends Stream {
         // Find frame start beat
         const b1 = this.beatAtLocation(l1);
 
-        // Find first event for this frame by advancing through events
-        let n = -1 * Events.SIZE;
-        while (events[n += Events.SIZE] !== undefined && events[n] < b1);
-        const i1 = n;
+        // Find first event for this frame. Binary search, but performed afresh
+        // on every frame so that live changes to events are never missed.
+        const i1 = indexAtBeat(events, b1);
+        let n;
 
         // Find frame end location
         const l2 = this.stopLocation < frame.b2 ?
             this.stopLocation :
             frame.b2 ;
 
-        // Read rate events into rates
-        readRateEvents(this, rates, events, l2, i1)
-
-        // Now we have populated rates we may calculate b2
+        // Find frame end beat
         const b2 = this.beatAtLocation(l2);
 //console.log(`---------- ${ frame.b1 } ${ frame.b2 } ${ b1 } ${ b2 } ---------`);
         // Read events into buffer
@@ -122,8 +128,12 @@ export default class Sequence extends Stream {
 
             // Euston, we may have a problem
             if (length > buffer.maxLength - Events.SIZE) {
-                // Double the size of the buffer
-                buffer = this.#buffer = Events.from(buffer, 2 * buffer.maxLength / Events.SIZE);
+                // Double the size of the buffer. It must be backed by a new
+                // ArrayBuffer – a view over the old one cannot be any bigger.
+                const larger = new Events(2 * buffer.maxLength);
+                larger.set(buffer);
+                larger.length = length;
+                buffer = this.#buffer = larger;
                 // TODO: do we pool the old one, or just forget about it?
                 console.log('New events buffer created at double size ' + buffer.maxLength);
             }
@@ -142,8 +152,8 @@ export default class Sequence extends Stream {
         // Push this frame to dependents
         Stream.push(this, { t1: frame.t1, t2: frame.t2, b1, b2 });
 
-        // If we are past .stopLocation, stop the stream
-        if (this.stopLocation < frame.b2) Stream.prototype.stop.apply(this);
+        // If we have reached .stopLocation, stop the stream
+        if (this.stopLocation <= frame.b2) Stream.prototype.stop.apply(this);
     }
 
     start(location, beat = 0) {
@@ -152,22 +162,23 @@ export default class Sequence extends Stream {
         }
 
         this.startLocation = location;
-//console.log('Sequence.start()', this.startLocation);
-        // Set the beats cache with a start beat
-        //this.#beatsCache[this.startLocation] = beat;
-
-        // Set new rate in rates
-        this.#rates.push(0, Events.TYPENUMBERS.set, 1, 0);
         return this;
     }
 
     stop(location) {
+        // Called without a location (eg. by an upstream stream stopping), stop
+        // immediately
+        if (location === undefined) return super.stop();
+
         if (this.stopLocation !== undefined && this.stopLocation < location) {
             throw new Error('Attempt to stop a stopped ' + this.constructor.name + ' at location ' + location.toFixed(3));
         }
 
+        // Record stop location. The stream is stopped by .push() when a frame
+        // reaches it – stopping it now would detach it from frames before
+        // events up to stopLocation have been read.
         this.stopLocation = location;
-        return super.stop();
+        return this;
     }
 
     beatAtLocation(location) {

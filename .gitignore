@@ -13,6 +13,8 @@ archive/
 npm-debug.log
 AGENTS.md
 CLAUDE.md
+*.local
+*.local.*
 
 # Rust (for wasm-pack)
 Cargo.lock
@@ -27,3 +29,4 @@ target/
 
 # Deno
 deno.lock
+_*

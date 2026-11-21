@@ -3,9 +3,13 @@ import nothing from 'fn/nothing.js';
 import Events  from '../events.js';
 
 
-var assign = Object.assign;
-var freeze = Object.freeze;
-var meter0 = freeze({ 0: 0, 1: 'meter', 2: 4, 3: 1, bar: 0 });
+const assign = Object.assign;
+const freeze = Object.freeze;
+const meter0 = freeze({ 0: 0, 1: 'meter', 2: 4, 3: 1, bar: 0 });
+
+
+// THIS FILE HAS MOVED TO THE SEQUENCE REPO!!
+console.log('Deprecated meter.js, moved to sequence/modules/meter.js');
 
 
 export function barAtBeat(events, beat) {
@@ -43,7 +47,7 @@ export default function Meter(events) {
 assign(Meter.prototype, {
     /**
     .barAtBeat(beat)
-    Returns the bar at a given `beat`.
+    Returns the bar number at a given `beat`.
     **/
     barAtBeat: function(beat) {
         return barAtBeat(this.events && this.events.filter(Events.isMeterEvent) || nothing, beat);

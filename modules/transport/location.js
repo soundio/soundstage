@@ -1,8 +1,15 @@
 
+
+
+
 import Events from '../events.js';
 
 
 const TYPENUMBERS = Events.TYPENUMBERS;
+
+
+// THIS FILE HAS MOVED TO THE SEQUENCE REPO!!
+console.log('Deprecated location.js, moved to sequence/modules/location.js');
 
 
 // Beat at...

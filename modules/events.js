@@ -1,335 +1,139 @@
 
-import arg              from 'fn/arg.js';
-import overload         from 'fn/overload.js';
-import { toNoteNumber } from 'midi/note.js';
-import parseGain        from './parse/parse-gain.js';
-import parseFrequency   from './parse/parse-frequency.js';
-//import parseFloat32     from './parse/parse-float-32.js';
-import { parseAddress, toPath, toRoute, toName, toNameNumber, NAMES, NAMENUMBERS, toType, toTypeNumber, TYPES, TYPENUMBERS, TYPEBITS } from './events/address.js';
-import parseEvents      from './parse/parse-events.js';
-import ceilPower2       from '../modules/dsp/ceil-power-2.js';
+import { TYPENAMES } from 'sequence/modules/event/types.js';
+import Event         from './events/event.js';
+import ControlEvent from './events/control.js';
+import ChordEvent   from './events/chord.js';
+import StartEvent   from './events/start.js';
+import StopEvent    from './events/stop.js';
+
+/**
+Events()
+
+A buffer of events encoded as a flat ArrayBuffer of 24-byte strides.
 
 
-const assign = Object.assign;
-const define = Object.defineProperties;
-const SIZE   = 4;
+Event:
+--------------------------------------------------------------------------------
+Bytes    0      8   9   10  11  12  13  14  15  16  17  18  19  20  21  22  23
+16       0      4       5       6       7       8       9       10      11
+32       0      2               3               4               5
+64       0      1                               2
+--------------------------------------------------------------------------------
+         beat   target  type    -       -       -       -       -       -
+--------------------------------------------------------------------------------
+*note    beat   target  2       pitch           gain            duration
+         -----------------------------------------------------------------------
+start    beat   target  9       pitch           gain            attrs   -   id
+         -----------------------------------------------------------------------
+stop     beat   target  10      pitch           gain            attrs   -   id
+         -----------------------------------------------------------------------
+chord    beat   target  7       pitch           hsid            duration
+         -----------------------------------------------------------------------
+control  beat   target  address -               value           duration
+         -----------------------------------------------------------------------
+reserved beat   target  >25280  -               value           duration
+         -----------------------------------------------------------------------
+*rate    beat   target  4       curve   -       value           duration
+--------------------------------------------------------------------------------
+*these events appear in storage of data only, not live routing
 
 
-export const eventLengths = {
-    stop:     4,
-    start:    4,
-    sequence: 4,
-    meter:    4,
-    rate:     3,
-    pitch:    3,
-    log:      3,
-    default:  4
-};
+Address:
+-----------------------------
+Bytes    0    -    1    -
+-----------------------------
+types    0              0-15    (Reserved for event type)
+address  param          curve
+note-id  255       0-255        (Reserved for addressable notes)
+-----------------------------
 
-function parseArray(array, maxSize) {
-    // If maxSize not provided take a guess at how big events has to be
-    maxSize = maxSize || Math.ceil(ceilPower2(array.length * 1.3) / Events.SIZE);
-    const events = Events.from([], maxSize);
+**/
 
-    // Copy events to this
-    let n = 0, time, path, name;
-    while (array[n] !== undefined) {
-        path = parseAddress(array[n + 1]);
-        name = toName(path);
-        events.push(
-            array[n],
-            path,
-            eventLengths[name] > 2 ? array[n + 2] : 0,
-            eventLengths[name] > 3 ? array[n + 3] : 0
-        );
 
-        n += eventLengths[name];
+const BYTES   = Event.BYTES;
+const BYTES16 = BYTES / 2;
+const BYTES32 = BYTES / 4;
+const BYTES64 = BYTES / 8;
+const DEFAULT_SIZE = 512;
+const MAX_SIZE     = 16384;
+
+
+export class Events {
+    constructor(bufferSize = DEFAULT_SIZE, maxSize = MAX_SIZE) {
+        this.buffer     = new ArrayBuffer(BYTES * bufferSize, { maxByteLength: BYTES * maxSize });
+        this.bufferSize = bufferSize;
+        this.size       = 0;
+        this.u8         = new Uint8Array(this.buffer);
+        this.i8         = new Int8Array(this.buffer);
+        this.u16        = new Uint16Array(this.buffer);
+        this.i16        = new Int16Array(this.buffer);
+        this.u32        = new Uint32Array(this.buffer);
+        this.i32        = new Int32Array(this.buffer);
+        this.f32        = new Float32Array(this.buffer);
+        this.f64        = new Float64Array(this.buffer);
     }
 
-    return events;
-}
-
-
-export function isStartEvent(events, i = 0) {
-    return toNameNumber(events[i + 1]) === NAMENUMBERS.start;
-}
-
-export function isStopEvent(events, i = 0) {
-    return toNameNumber(events[i + 1]) === NAMENUMBERS.stop;
-}
-
-export function isStartStopEvent(events, i = 0) {
-    const name = toNameNumber(events[i + 1]);
-console.log('NAME', name);
-    return name === NAMENUMBERS.start || name === NAMENUMBERS.stop;
-}
-
-export function isRateEvent(events, i = 0) {
-    return toNameNumber(events[i + 1]) === NAMENUMBERS.rate;
-}
-
-export function isMeterEvent(events, i = 0) {
-    return toNameNumber(events[i + 1]) === NAMENUMBERS.meter;
-}
-
-export {
-    parseAddress,
-    toPath,
-    toRoute,
-    toName,
-    toNameNumber,
-    toType,
-    toTypeNumber
-};
-
-export default class Events extends Float64Array {
-    // Override Float64Array length
-    length = 0;
-
-    /**
-    Events(buffer, byteOffset, length)
-    Events carries the same signature as the underlying Float64Array constructor
-    that it subclasses.
-    **/
-    constructor(buffer, byteOffset, length) {
-        super(buffer, byteOffset, length);
-
-        // Manage length on the instance to simulate an array of variable length
-        this.length = length || buffer.length || +buffer || 0;
-        this.maxLength = this.length;
-    }
-
-    /**
-    .size
-    **/
-    get size() {
-        return this.length / SIZE;
-    }
-
-    /**
-    .maxSize
-    **/
-    get maxSize() {
-        return this.maxLength / SIZE;
-    }
-
-    /**
-    .eventAt(n)
-    Creates a single event array over the same data buffer of event `n`.
-    **/
-    eventAt(n) {
-        if (n < 0 || n > this.length - SIZE) {
-            throw new RangeError(`Events.eventAt() ${ n } out of bounds (0-${this.length - SIZE})`);
+    at(index) {
+        if (index < 0 || index >= this.size) {
+            throw new RangeError('Events.at(' + index + ') out of bounds (0..' + (this.size - 1) + ')');
         }
 
-        return new Events(this.buffer, this.byteOffset + n * SIZE * Float64Array.BYTES_PER_ELEMENT, SIZE);
+        // Get 2 byte address
+        const address = this.u16[BYTES16 * index + 5];
+
+        // 0x0000..0x000F: non-control event types (note=2, rate=4, chord=7, start=9, stop=10)
+        const Event = address < 16 ? this.constructor[TYPENAMES[address]] :
+            // 0x0010..0xFEFF Address is a param.curve event
+            address < 65280 ? this.constructor.control :
+            // 0xFF00..0xFFFF Address is a note id - find note! The job of a control event, I fear.
+            this.constructor.control ;
+
+        if (!Event) throw new Error('Events.at() unsupported address ' + address);
+
+        return Event.at(this, index);
     }
 
-    /**
-    .eventsAt(n1, n2)
-    Creates a new events array over the same data buffer from event `n1` to
-    event `n2`.
-    **/
-    eventsAt(n1, n2 = n1 + 1) {
-        return new Events(this.buffer, this.byteOffset + Float64Array.BYTES_PER_ELEMENT * n1 * SIZE, (n2 - n1) * SIZE);
+    reset() {
+        // Makes writes start at the beginning again
+        this.size = 0;
+        // Releases events back into their linked pools
+        // TODO: Should be bound to Frames.each() !!!
+        this.constructor.control.release();
+        this.constructor.chord.release();
+        this.constructor.start.release();
+        this.constructor.stop.release();
     }
 
-    /**
-    .parse(string)
-    **/
-    /*parse(string) {
-        return parseEvents(string);
-    }*/
+    write(time, target, address, value1 = 0, value2 = 0, value3 = 0) {
+        const i = this.size;
 
-    /**
-    .push(time, address, value, duration)
-    **/
-    push(time, address, value = 0, duration = 0) {
-        const i = this.length;
-
-        if (window.DEBUG && this.maxLength - i < SIZE) {
-            throw new Error('Not enough room in events to push event');
+        if (i >= this.bufferSize) {
+            const buffer    = this.buffer;
+            const nextBytes = Math.min(buffer.byteLength * 2 || BYTES * DEFAULT_SIZE, buffer.maxByteLength);
+            if (nextBytes <= buffer.byteLength) {
+                throw new RangeError('Events buffer full (' + (buffer.maxByteLength / BYTES) + ' events)');
+            }
+            buffer.resize(nextBytes);
+            this.bufferSize = nextBytes / BYTES;
         }
 
-        if (window.DEBUG && i && time < this[i - SIZE]) {
-            throw new Error('Cannot push event time before last event time');
-        }
+        const base16 = BYTES16 * i;
+        const base32 = BYTES32 * i;
 
-        this[i]     = time;
-        this[i + 1] = typeof address === 'string' ?
-            parseAddress(address) :
-            address ;
-        this[i + 2] = value;
-        this[i + 3] = duration;
-        this.length += SIZE;
+        this.f64[BYTES64 * i] = time;     // beat (or time)
+        this.u16[base16 + 4]  = target;  // target id
+        this.u16[base16 + 5]  = address; // type / address
+        this.f32[base32 + 3]  = value1;  // slot 1
+        this.f32[base32 + 4]  = value2;  // slot 2
+        this.f32[base32 + 5]  = value3;  // slot 3
+        this.size = i + 1;
+
+        return i;
     }
 
-    /**
-    .add(events)
-    Inserts `events` (an event or multiple events) into this array keeping it in
-    time order. Where this array has not enough room to accept `events`, throws
-    an error.
-    **/
-    add(events) {
-        let n = events.length;
-
-        // Check we have room for insertion
-        if (this.maxLength - this.length < n) {
-            throw new Error('not enough room in events to insert ' + (events.length / SIZE));
-        }
-
-        // Assume `events` is already in time order, then we don't have to start
-        // m searching at the end of this array on every iteration
-        let m = this.length;
-
-        // Search back from end of this
-        while ((n -= SIZE) > -1) {
-            // Find index of event at time after event to be inserted
-            while ((m -= SIZE) && this[m] > events[n]);
-            m += SIZE;
-            // Make room for inserted event
-            this.copyWithin(m + SIZE, m);
-            // Insert event
-            let i = SIZE;
-            while (i--) this[m + i] = events[n + i];
-        }
-
-        // Update length and return
-        this.length += events.length;
-        return this;
-    }
-
-    /**
-    .copy(events, i1, i2, i)
-    Copy data from `events[i1]` to `events[i2]`, overwriting data from `i` on.
-    **/
-    copy(events, i1, i2, i = this.length) {
-        let n = -1;
-        const m = i2 - i1;
-        while (++n < m) this[i + n] = events[i1 + n];
-        if (this,length < i + n) this.length = i + n;
-        return this;
-    }
-
-    /**
-    .copyAt(events, n1, n2, n)
-    Copy data from `events`, from event at `n1` up to event at `n2`, overwriting
-    data from event at `n` onwards.
-    **/
-    copyAt(events, n1, n2, n = this.size) {
-        const i1 = n1 * SIZE;
-        const i2 = n2 * SIZE;
-        return this.copy(events, i1, i2, n * SIZE);
-    }
-
-    toJSON() {
-        return Array.from({ length: this.length }, (v, i) => this[i]);
-    }
-
-    toString() {
-        return `${ this[0].toFixed(3) } ${ toPath(this[1]) } ${ this[2].toFixed(3) } ${ this[3].toFixed(3) }`
-            + (this.size === 1 ? '' : `and ${ this.size - 1 } more...`);
-    }
-
-    /**
-    Events.of(...values)
-    Creates a new events array from `values`.
-    **/
-    static of() {
-        return new Events(arguments);
-    }
-
-    /**
-    Events.from(data)
-    Events.from(data, maxSize)
-    Creates a new events array from `data` with a maximum size of `maxSize`.
-    **/
-    static from(data, maxSize) {
-        return typeof data === 'object' ?
-            maxSize !== undefined ?
-                // Data is an array buffer
-                data instanceof ArrayBuffer ?
-                    new Events(data, 0, maxSize * SIZE) :
-                data instanceof Float64Array ?
-                    new Events(data.buffer, data.byteOffset, maxSize * SIZE) :
-                // Detect human readable events array
-                data.find((info) => typeof info === 'string') ?
-                    parseArray(data, maxSize) :
-                // Data is an array
-                assign(new Events(maxSize * SIZE), data, { length: data.length }) :
-            // Data is an array buffer
-            data instanceof ArrayBuffer ?
-                new Events(data, 0, data.maxByteLength / Float64Array.BYTES_PER_ELEMENT) :
-            // Detect human readable events array
-            data.find((info) => typeof info === 'string') ?
-                parseArray(data) :
-            new Events(data) :
-        typeof data === 'string' ?
-            parseEvents(data) :
-        new Events(data) ;
-    }
-
-    /**
-    Events.event(time, name, type, value1, value2)
-    Creates a new events array containing a single event.
-    - time: Event time
-    - name: Event name (string or number)
-    - type: Event type (string or number, defaults to 'set')
-    - value1: First value parameter (defaults to 0)
-    - value2: Second value parameter (defaults to 0)
-    **/
-    static event(time, name, type = 'set', value1 = 0, value2 = 0) {
-        const events = new Events(SIZE);
-        events[0] = time;
-
-        // Convert name and type to their numeric values if they're strings
-        const nameNumber = typeof name === 'string' ? NAMENUMBERS[name] : name;
-        const typeNumber = typeof type === 'string' ? TYPENUMBERS[type] : type;
-
-        // Construct the address by combining name and type
-        events[1] = (nameNumber << TYPEBITS) | typeNumber;
-        events[2] = value1;
-        events[3] = value2;
-        return events;
-    }
-
-    /**
-    Events.note(time, note, gain, duration)
-    Creates a new events array containing a start and stop event for a note.
-    **/
-    static note(time, note, gain = 1, duration = 0) {
-        const number = toNoteNumber(note);
-        const events = new Events(2 * SIZE);
-        events[0] = time;
-        events[1] = parseAddress('start');
-        events[2] = number;
-        events[3] = gain;
-        events[4] = time + duration;
-        events[5] = parseAddress('stop');
-        events[6] = number;
-        events[7] = gain;
-        return events;
-    }
-
-    static isMeterEvent = isMeterEvent;
-    static isRateEvent  = isRateEvent;
-    static isStartEvent = isStartEvent;
-    static isStopEvent  = isStopEvent;
-    static isStartStopEvent = isStartStopEvent;
-
-    static SIZE         = SIZE;
-    static NAMES        = NAMES;
-    static NAMENUMBERS  = NAMENUMBERS;
-    static TYPES        = TYPES;
-    static TYPENUMBERS  = TYPENUMBERS;
-
-    static parseAddress = parseAddress;
-    static toName       = toName;
-    static toNameNumber = toNameNumber;
-    static toType       = toType;
-    static toTypeNumber = toTypeNumber;
+    // Event pools
+    static control = ControlEvent;
+    static chord   = ChordEvent;
+    static start   = StartEvent;
+    static stop    = StopEvent;
 }
-
-define(Events.prototype, {
-    length: { writable: true }
-});

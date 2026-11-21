@@ -170,7 +170,6 @@ export default class Transport extends Playable {
         const meters = this.#meters;
         let n = -1;
         while(++n < meters.length && meters[n][0] <= beat);
-console.log(beat, n, meters[n]);
         return meters[n - 1];
     }
 

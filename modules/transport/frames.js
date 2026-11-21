@@ -84,7 +84,9 @@ export default class Frames extends Stream {
     }
 
     static from(transport) {
-        return new Frames2(transport);
+        // Frames needs access to transport's private times stream, so it can
+        // only be constructed by Transport. Return its permanent frames stream.
+        return transport.frames;
     }
 }
 

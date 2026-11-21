@@ -77,7 +77,6 @@ export default class DistributorInput extends Consumer {
             rest     = index ? route & ADDRESSMASK : 0 ;
             // If index is 0 the route is the index
             index    = index || route;
-
             // Reconstruct the full value with new route and original name/type bits
             event[1] = (rest << (NAMEBITS + TYPEBITS)) | nametype;
 
