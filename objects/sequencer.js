@@ -3,7 +3,6 @@ import id          from 'fn/id.js';
 import matches     from 'fn/matches.js';
 import noop        from 'fn/noop.js';
 import Stream      from 'fn/stream/stream.js';
-import Distributor from '../modules/object/distributor.js';
 import Playable    from '../modules/playable.js';
 import Sequence    from '../modules/sequence.js';
 import StageObject from '../modules/stage-object.js';

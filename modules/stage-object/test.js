@@ -1,0 +1,163 @@
+
+import {
+    assertEquals as equals,
+    assertStrictEquals as is,
+    assertThrows as throws
+} from 'jsr:@std/assert@1';
+
+import Stream       from 'fn/stream/stream.js';
+import Sequence     from 'sequence/modules/sequence.js';
+import Events         from '../events.js';
+import NoteIdentifier from '../events/note-identifier.js';
+import Sequencer    from '../sequencer.js';
+import Distributor  from '../distributor.js';
+import DefaultInput from '../object/default-input.js';
+import StageObject  from '../stage-object.js';
+import {
+    IO,
+    IONAMES,
+    registerInOut,
+    toInOutNumber,
+    toInOutName
+} from '../io.js';
+
+
+const mockTransport = (rate = 2, currentTime = 0) => ({
+    context: { currentTime },
+    timeAtBeat: (beat) => beat / rate,
+    rateAtTime: () => rate
+});
+
+
+Deno.test('IO registry maps default, numbered channels, semantic names, and dynamic custom names', () => {
+    is(toInOutNumber(), 0);
+    is(toInOutNumber(0), 0);
+    is(toInOutNumber('0'), 0);
+    is(toInOutNumber('default'), 0);
+    is(toInOutName(0), 'default');
+    is(toInOutName('default'), 'default');
+
+    is(toInOutNumber('1'), 1);
+    is(toInOutNumber(16), 16);
+    is(toInOutName(16), '16');
+
+    is(toInOutNumber('chords'), IO.chords);
+    is(toInOutName(IO.clock), 'clock');
+    is(IONAMES[IO.trigger], 'trigger');
+
+    // Dynamic registration in 128..255 (idempotent)
+    const id = registerInOut('harmony-root');
+    is(id >= 128 && id <= 255, true);
+    is(registerInOut('harmony-root'), id);
+    is(toInOutNumber('harmony-root'), id);
+    is(toInOutName(id), 'harmony-root');
+
+    // Invalid / unregistered errors
+    throws(() => toInOutNumber(-1), RangeError);
+    throws(() => toInOutNumber(256), RangeError);
+    throws(() => toInOutNumber('nope-unregistered'), Error);
+    throws(() => registerInOut(''), TypeError);
+});
+
+Deno.test('StageObject declares named and numeric IOs without fabricating undeclared ones', () => {
+    const transport = mockTransport();
+    const events    = new Events();
+
+    // 1. Array of IO names
+    const a = new StageObject(transport, ['default', 'chords', 'clock'], ['default', 'monitor'], null, events);
+    equals(a.inputs,  ['default', 'chords', 'clock']);
+    equals(a.outputs, ['default', 'monitor']);
+    is(a.input(), a.input(0));
+    is(a.input('default'), a.input(0));
+    is(a.input('default') instanceof DefaultInput, true);
+    is(a.input('chords') instanceof Stream, true);
+    is(a.input('chords').object, a);
+    is(a.input('chords').io, IO.chords);
+    is(a.output('monitor') instanceof Stream, true);
+    is(a.output('monitor').object, a);
+
+    // Undeclared ports return null (never fabricate phantom streams)
+    is(a.input('trigger'), null);
+    is(a.output('chords'), null);
+
+    // .inputs / .outputs getters do not leak into toJSON()
+    const json = a.toJSON();
+    is('inputs' in json, false);
+    is('outputs' in json, false);
+    is(json.type, 'stage-object');
+
+    // 2. Object map with custom streams (plus legacy size/names ignored)
+    const customIn = new Stream();
+    const customCh = new Stream();
+    const b = new StageObject(transport, { size: 2, names: ['x'], 0: customIn, chords: customCh }, { default: true }, null, events);
+    is(b.input(0), customIn);
+    is(b.input('default'), customIn);
+    is(b.input('chords'), customCh);
+    is(b.output('default') instanceof Stream, true);
+
+    // 3. Zero ports
+    const c = new StageObject(transport, 0, 0);
+    equals(c.inputs, []);
+    equals(c.outputs, []);
+    is(c.input(0), null);
+    is(c.output(0), null);
+});
+
+Deno.test('StageObject end-to-end with Sequencer, Distributor, and destroy() cache invalidation', () => {
+    const transport = mockTransport(2, 0);
+    const ids       = new NoteIdentifier();
+    const events    = new Events();
+    const log       = [];
+
+    class TestSynth extends StageObject {
+        constructor(t, ev) {
+            super(t, ['default', 'clock'], ['monitor'], null, ev);
+        }
+
+        start(time, pitch, gain) {
+            log.push(['start', time, pitch, gain]);
+            return {
+                stop(stopTime) {
+                    log.push(['stop', stopTime, pitch]);
+                }
+            };
+        }
+    }
+
+    const synth = new TestSynth(transport, events);
+    synth.id    = 7;
+
+    const seq = Sequence.from({
+        events: [
+            [0, 'note', 'C4', 0.5, 4],  // t=0..2s
+            [1, 'note', 'E4', 0.5, 1]   // t=0.5..1s
+        ]
+    });
+
+    const distributor = new Distributor(events, [synth]);
+    const sequencer   = new Sequencer(transport, ids, events, seq, 7);
+    sequencer.pipe(distributor);
+    sequencer.start(0);
+
+    // Frame [0, 1): C4 starts at t=0
+    events.release();
+    sequencer.push({ b1: 0, b2: 1 });
+    equals(log, [
+        ['start', 0, 60, 0.5]
+    ]);
+
+    // Destroy synth mid-note: stops active voices, marks ports 'done', clears maps
+    const defaultInput = synth.input('default');
+    synth.destroy();
+    is(defaultInput.status, 'done');
+    is(synth.input('default'), null);
+    equals(log, [
+        ['start', 0, 60, 0.5],
+        ['stop',  0, 60]
+    ]);
+
+    // Next frame [1, 2): Distributor sees defaultInput.status === 'done' and drops E4 cleanly
+    events.release();
+    sequencer.push({ b1: 1, b2: 2 });
+    is(log.length, 2);
+});

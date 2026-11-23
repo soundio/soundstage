@@ -5,7 +5,7 @@ import truncate from 'fn/truncate.js';
 
 // Log
 
-export const log = window.DEBUG && window.console ?
+export const log = globalThis.DEBUG && globalThis.console ?
     function(name, message, text = '', ...args) {
         if (typeof text === 'string') {
             text = truncate(60, text);
@@ -14,7 +14,7 @@ export const log = window.DEBUG && window.console ?
     } :
     noop ;
 
-export const group = window.console ?
+export const group = globalThis.console ?
     function(name, message, text = '', ...args) {
         if (typeof text === 'string') {
             text = truncate(60, text);
@@ -23,6 +23,6 @@ export const group = window.console ?
     } :
     noop ;
 
-export const groupEnd = window.console ?
+export const groupEnd = globalThis.console ?
     console.groupEnd.bind(console) :
     noop ;

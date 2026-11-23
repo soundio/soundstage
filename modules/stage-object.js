@@ -1,31 +1,87 @@
 
 import Data              from 'fn/data.js';
 import Signal            from 'fn/signal.js';
-//import Stopable          from 'fn/stream/stopable.js';
 import Stream            from 'fn/stream/stream.js';
-import isMutableProperty from 'fn/is-mutable-property.js'
+import isMutableProperty from 'fn/is-mutable-property.js';
 import toDashCase        from 'fn/to-dash-case.js';
-import Distributor       from './object/distributor.js';
+import DefaultInput      from './object/default-input.js';
 import enumerableToJSON  from './object/enumerable-to-json.js';
 import ParamSignal       from './param-signal.js';
+import { toInOutNumber, toInOutName } from './io.js';
 import { isAudioParamLike, isAudioParam } from './param.js';
 
 
-const assign = Object.assign;
 const define = Object.defineProperties;
 
 
-/** StageObject() **/
+function createInOut(object, id, isInput, events) {
+    return isInput && id === 0 ?
+        new DefaultInput(object.transport && object.transport.context, events, object) :
+        new Stream() ;
+}
+
+function registerInOutStream(object, map, id, stream) {
+    stream.object = object;
+    stream.io     = id;
+    map.set(id, stream);
+}
+
+function initInOuts(object, map, spec, isInput, events) {
+    if (!spec) return;
+
+    if (typeof spec === 'number') {
+        const count = spec > 256 ? 256 : spec;
+        for (let id = 0; id < count; id++) {
+            registerInOutStream(object, map, id, createInOut(object, id, isInput, events));
+        }
+        return;
+    }
+
+    if (Array.isArray(spec)) {
+        for (let i = 0; i < spec.length; i++) {
+            const id = toInOutNumber(spec[i]);
+            registerInOutStream(object, map, id, createInOut(object, id, isInput, events));
+        }
+        return;
+    }
+
+    if (typeof spec === 'object') {
+        for (const [key, value] of Object.entries(spec)) {
+            // Ignore legacy metadata keys from pre-registry objects
+            if (key === 'size' || key === 'names') continue;
+            if (!value) continue;
+
+            const id     = toInOutNumber(key);
+            const stream = value === true ?
+                createInOut(object, id, isInput, events) :
+                value ;
+
+            registerInOutStream(object, map, id, stream);
+        }
+    }
+}
+
+
+/**
+StageObject(transport, inputs = 1, outputs = 1, settings, events)
+
+Base class for objects in a Soundstage graph. Event inputs and outputs are
+declared explicitly and addressed by 1-byte IO number or registered name
+(see `modules/io.js`):
+
+- `inputs` / `outputs` may be:
+  - an array of IO names/numbers, e.g. `['default', 'chords']`
+  - an object mapping IO names/numbers to stream instances (or `true` for default),
+    e.g. `{ default: customInput, clock: clockStream }`
+  - a count (`0`, `1`, ...) for compatibility (`1` declares `'default'` / `0`)
+**/
 
 export default class StageObject {
-    #inputs;
-    #outputs;
+    #inputs  = new Map();
+    #outputs = new Map();
     #parameters;
 
-    constructor(transport, inputs = 1, outputs = 1, settings) {
-        // Mix in .done(fn) functionality from stopable
-        //new Stopable(this);
-
+    constructor(transport, inputs = 1, outputs = 1, settings, events) {
         define(this, {
             // Define type as an immutable property
             type: { value: toDashCase(this.constructor.name), enumerable: true },
@@ -36,20 +92,8 @@ export default class StageObject {
             transport: { value: transport, configurable: true }
         });
 
-        // Define inputs and outputs... TODO SORT OUT INPUTS / OUTPUTS API, its horrible
-        this.#inputs = typeof inputs === 'number'  ? {
-            size: inputs,
-            0:    new Distributor(this)
-        } : inputs ;
-
-        this.#outputs = typeof outputs === 'number' ? {
-            size: outputs
-        } : outputs ;
-
-        // Give them all a reference to this
-        let n;
-        for (n in this.#inputs)  if (/^\d/.test(n)) this.#inputs[n].object  = this;
-        for (n in this.#outputs) if (/^\d/.test(n)) this.#outputs[n].object = this;
+        initInOuts(this, this.#inputs,  inputs,  true,  events);
+        initInOuts(this, this.#outputs, outputs, false, events);
 
         // Apply settings
         if (settings) StageObject.assign(this, settings);
@@ -68,7 +112,7 @@ export default class StageObject {
         const parameters = this.#parameters = [];
 
         // Pick up all enumerable properties
-        let name, value, descriptor, type, signal;
+        let name, value, type, signal;
         for (name in this) {
             value = this[name];
             type  = typeof value;
@@ -76,7 +120,7 @@ export default class StageObject {
             // Reject methods and symbols
             if (type === 'function') continue;
             if (type === 'symbol') continue;
-            if (value instanceof AudioBuffer) continue;
+            if (globalThis.AudioBuffer && value instanceof AudioBuffer) continue;
 
             // It's an AudioParam
             if (value && isAudioParamLike(value)) {
@@ -96,35 +140,45 @@ export default class StageObject {
         return parameters;
     }
 
-    input(i = 0) {
-        if (i >= this.#inputs.size) {
-            console.warn('StageObject attempt to get .input(' + i + '), object has ' + this.#inputs.size + ' inputs');
-            return null;
-        }
-
-        // Actually inputs perhaps should not be created dynamically, because if
-        // an input is needed it must do something ... ?
-        const inputs = this.#inputs;
-        return inputs[i] || (inputs[i] = assign(Stream.of(), { object: this }));
+    /**
+    .inputs
+    Returns an array of declared input names.
+    **/
+    get inputs() {
+        return Array.from(this.#inputs.keys(), toInOutName);
     }
 
-    output(o = 0) {
-        if (o >= this.#outputs.size) {
-            console.warn('StageObject attempt to get .output(' + o + '), object has ' + this.#outputs.size + ' outputs');
-            return null;
-        }
+    /**
+    .outputs
+    Returns an array of declared output names.
+    **/
+    get outputs() {
+        return Array.from(this.#outputs.keys(), toInOutName);
+    }
 
-        const outputs = this.#outputs;
-        return outputs[o] || (outputs[o] = assign(Stream.of(), { object: this }));
+    /**
+    .input(i = 0)
+    Returns the declared input stream for `i` (1-byte IO number or registered
+    name), or `null` if no such input is declared.
+    **/
+    input(i = 0) {
+        return this.#inputs.get(toInOutNumber(i)) || null;
+    }
+
+    /**
+    .output(o = 0)
+    Returns the declared output stream for `o` (1-byte IO number or registered
+    name), or `null` if no such output is declared.
+    **/
+    output(o = 0) {
+        return this.#outputs.get(toInOutNumber(o)) || null;
     }
 
     destroy() {
-        let n;
-        for (n in this.#inputs)  if (/^\d/.test(n)) this.#inputs[n].stop();
-        for (n in this.#outputs) if (/^\d/.test(n)) this.#outputs[n].stop();
-
-        // Call done(fn) callbacks
-        //Stopable.prototype.stop.apply(this);
+        for (const stream of this.#inputs.values())  if (stream.stop) stream.stop();
+        for (const stream of this.#outputs.values()) if (stream.stop) stream.stop();
+        this.#inputs.clear();
+        this.#outputs.clear();
         return this;
     }
 
@@ -151,7 +205,7 @@ export default class StageObject {
                     object[name].value = settings[name];
 
                     // If object is a proxy clearly we expect the change to be
-                    // observed, so invalidat the signal where there is one.
+                    // observed, so invalidate the signal where there is one.
                     // Nasty that this kind of logic is leaking through to here.
                     if (Data.of(object) === object && object[name].signal) {
                         object[name].signal.invalidateUntil();
@@ -175,10 +229,3 @@ export default class StageObject {
         return object;
     }
 }
-
-
-/*
-define(StageObject.prototype, {
-    done: Object.getOwnPropertyDescriptor(Stopable.prototype, 'done')
-});
-*/

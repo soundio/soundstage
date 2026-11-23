@@ -1,16 +1,17 @@
 
 import cache   from 'fn/cache.js';
+import config  from './config.js';
 import { log } from './log.js';
 
 
 // Crude polyfill for systems without getOutputTimeStamp()
-if (!AudioContext.prototype.getOutputTimestamp) {
+if (globalThis.AudioContext && !AudioContext.prototype.getOutputTimestamp) {
     log('Polyfill', 'AudioContext.getOutputTimestamp()');
 
     AudioContext.prototype.getOutputTimestamp = function() {
         return {
-            contextTime:     this.currentTime + this.outputLatency,
-            performanceTime: window.performance.now()
+            contextTime:     this.currentTime - (this.outputLatency || 0),
+            performanceTime: performance.now()
         };
     };
 }
@@ -21,7 +22,7 @@ else /*if (isSafari)*/ {
 
 
 // Safari does not provide context.outputLatency
-if (!('outputLatency' in AudioContext.prototype)) {
+if (globalThis.AudioContext && !('outputLatency' in AudioContext.prototype)) {
     log('Polyfill', 'AudioContext.outputLatency');
 
     // Just a quick guess for now. You'll never get this short a latency on
@@ -78,22 +79,42 @@ export const createContext = cache(() => {
 /** isAudioContext() **/
 
 export function isAudioContext(object) {
-    return window.AudioContext && window.AudioContext.prototype.isPrototypeOf(object);
+    return !!(globalThis.AudioContext && AudioContext.prototype.isPrototypeOf(object));
 }
 
 
-/**  **/
+/**
+timeAtDomTime(context, domTime = performance.now())
+Converts a DOMHighResTimeStamp (`performance.now()` or `event.timeStamp`) to
+AudioContext output time, applying `config.latencyCompensationOffset`.
+**/
 
-export function timeAtDomTime(context, domTime) {
-    var stamp = context.getOutputTimestamp();
-//console.log(stamp.performanceTime / 1000, stamp.contextTime);
-    return stamp.contextTime + (domTime - stamp.performanceTime) / 1000;
+export function timeAtDomTime(context, domTime = performance.now()) {
+    const stamp = context.getOutputTimestamp();
+
+    // Before the first audio render callback, performanceTime is 0
+    if (!stamp.performanceTime) {
+        return context.currentTime - (context.outputLatency || 0) + config.latencyCompensationOffset;
+    }
+
+    return stamp.contextTime + (domTime - stamp.performanceTime) / 1000 + config.latencyCompensationOffset;
 }
+
+/**
+domTimeAtTime(context, time)
+Converts an AudioContext output `time` to a DOMHighResTimeStamp
+(`performance.now()` domain), accounting for `config.latencyCompensationOffset`.
+**/
 
 export function domTimeAtTime(context, time) {
-    var stamp = context.getOutputTimestamp();
-//console.log(stamp.performanceTime / 1000, stamp.contextTime);
-    return stamp.performanceTime + (time - stamp.contextTime) * 1000;
+    const stamp = context.getOutputTimestamp();
+
+    // Before the first audio render callback, performanceTime is 0
+    if (!stamp.performanceTime) {
+        return performance.now() + (time - (context.currentTime - (context.outputLatency || 0) + config.latencyCompensationOffset)) * 1000;
+    }
+
+    return stamp.performanceTime + (time - config.latencyCompensationOffset - stamp.contextTime) * 1000;
 }
 
 export function getPerformanceLatency(context) {

@@ -1,5 +1,5 @@
 
-import { toDrumName, toNoteName } from 'midi/note.js';
+import { toDrumName, toNoteNumber } from 'midi/note.js';
 import spell     from 'sequence/modules/spell.js';
 import parseGain from 'sequence/modules/parse/parse-gain.js';
 import Event, { pool, free } from './event.js';
@@ -7,35 +7,18 @@ import Event, { pool, free } from './event.js';
 const BYTES   = Event.BYTES;
 const BYTES16 = BYTES / 2;
 const BYTES32 = BYTES / 4;
+const BYTES64 = BYTES / 8;
 
 export default class StartEvent extends Event {
     static [pool] = null;
     static [free] = null;
-    static BYTEMAP = [
-        8, // beat
-        2, // target id
-        2, // type.ramp ("start.set")
-        4, // frequency
-        4  // gain
-    ];
-
-    isDrumNote = false;
-
-    release() {
-        this.isDrumNote = false;
-        super.release();
-    }
 
     get pitch() {
-        return this.isDrumNote ?
-            toDrumName(this.number) :
-            toNoteName(this.number) ;
+        return this.spell();
     }
 
     set pitch(pitch) {
-        // TEMP. TODO! Stop SequenceIterator transposing drum notes.
-        this.isDrumNote = typeof pitch !== 'number' && !rnotename.test(pitch);
-        this.number = pitch;
+        this.number = toNoteNumber(pitch);
     }
 
     get number() {
@@ -81,24 +64,30 @@ export default class StartEvent extends Event {
     }
 
     transpose(n) {
-        if (!this.isDrumNote) this.number += parseFloat(n);
+        this.number += parseFloat(n);
         return this;
     }
 
     spell(key = 0) {
-        return this.isDrumNote ?
+        // TODO drum notes?? Maybe key can be a sentinel for drum notes? null? 'drums'? 'percussion'?
+        return key === 'drums' ?
             toDrumName(this.number) :
             spell(this.number, key) ;
     }
 
     toJSON() {
-        const array = [];
-        let n = -1;
-        while (this[++n] !== undefined) array.push(this[n]);
-        return array;
+        const { events, index } = this;
+        return [
+            events.f64[BYTES64 * index],
+            events.u32[BYTES32 * index + 2],
+            events.f32[BYTES32 * index + 3],
+            events.f32[BYTES32 * index + 4],
+            events.u16[BYTES16 * index + 10]
+            // Last byte reserved for note id
+        ];
     }
 
     toString(key = 0) {
-        return `${ super.toString() } start ${ (this.spell(key).length === 2 ? ' ' : '') + this.spell(key) }${ this.gain === '-20dB' ? '' : ' ' + this.gain } ${ this.label ? ' | ' + this.label : '' }`;
+        return `${ super.toString() } start ${ (this.spell(key).length === 2 ? ' ' : '') + this.spell(key) } ${ this.gain }`;
     }
 }

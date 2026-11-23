@@ -1,11 +1,12 @@
 
-import { NOTE_ADDRESS, packAddress, unpackParam, unpackCurve } from 'sequence/modules/event/address.js';
-import { CURVES, CURVENAMES, toCurveName } from 'sequence/modules/event/curves.js';
+import { packAddress, unpackParam, unpackCurve } from 'sequence/modules/event/address.js';
+import { CURVES, toCurveName } from 'sequence/modules/event/curves.js';
 import { toParamName, toParamNumber } from 'sequence/modules/event/params.js';
 import Event, { pool, free } from './event.js';
 
 const BYTES16 = Event.BYTES / 2;
 const BYTES32 = Event.BYTES / 4;
+const BYTES64 = Event.BYTES / 8;
 
 export default class ControlEvent extends Event {
     static [pool] = null;
@@ -17,10 +18,7 @@ export default class ControlEvent extends Event {
     }
 
     set address(address) {
-        if (!(address >= 16 && address < NOTE_ADDRESS) || !(unpackCurve(address) in CURVENAMES)) {
-            throw new RangeError('ControlEvent address ' + address + ' out of range');
-        }
-
+        if (address < 16) throw new RangeError(`ControlEvent address ${ address } not a control event address`);
         const { events, index } = this;
         events.u16[BYTES16 * index + 5] = address;
     }
@@ -41,7 +39,7 @@ export default class ControlEvent extends Event {
     set curve(value) {
         let curve;
         if (typeof value === 'string') {
-            if (!(value in CURVES)) throw new Error('ControlEvent curve "' + value + '" not recognised TODO provide use map');
+            if (!(value in CURVES)) throw new Error('ControlEvent curve "' + value + '" not recognised');
             curve = CURVES[value];
         }
         else {
@@ -69,5 +67,15 @@ export default class ControlEvent extends Event {
     set duration(duration) {
         const { events, index } = this;
         events.f32[BYTES32 * index + 5] = duration;
+    }
+
+    toJSON() {
+        const { events, index } = this;
+        return [
+            events.f64[BYTES64 * index],
+            events.u32[BYTES32 * index + 2],
+            events.f32[BYTES32 * index + 4],
+            events.f32[BYTES32 * index + 5]
+        ];
     }
 }

@@ -1,4 +1,6 @@
 
+import { TYPENAMES } from 'sequence/modules/event/types.js';
+
 /**
 Event()
 An event is a view into an index on an Events buffer. The class is a pool of
@@ -20,11 +22,11 @@ start    beat   target  9       pitch           gain            attrs   -   id
          -----------------------------------------------------------------------
 stop     beat   target  10      pitch           gain            attrs   -   id
          -----------------------------------------------------------------------
-chord    beat   target  7       pitch           hsid            duration
+chord    beat   target  7       root            hsid            duration
          -----------------------------------------------------------------------
-control  beat   target  address -               value           duration
+control  beat   target  address -       -       value           duration
          -----------------------------------------------------------------------
-reserved beat   target  >25280  -               value           duration
+reserved beat   target  >=65280 -       -       value           duration
          -----------------------------------------------------------------------
 *rate    beat   target  4       curve   -       value           duration
 --------------------------------------------------------------------------------
@@ -39,11 +41,11 @@ types    0              0-15    (Reserved for event type)
 address  param          curve
 note-id  255       0-255        (Reserved for addressable notes)
 -----------------------------
-
 **/
 
 const BYTES   = 24;
 const BYTES16 = BYTES / 2;
+const BYTES32 = BYTES / 4;
 const BYTES64 = BYTES / 8;
 
 export const pool = Symbol('pool');
@@ -51,6 +53,7 @@ export const free = Symbol('free');
 
 export default class Event {
     static BYTES = BYTES;
+
     [pool] = null;
     [free] = null;
 
@@ -58,19 +61,33 @@ export default class Event {
     index  = -1;
 
     get beat() {
-        return this.events.f64[BYTES64 * this.index];
+        const { events, index } = this;
+        return events.f64[BYTES64 * index];
     }
 
     set beat(beat) {
-        this.events.f64[BYTES64 * this.index] = beat;
+        const { events, index } = this;
+        events.f64[BYTES64 * index] = beat;
+    }
+
+    get type() {
+        const address = this.address;
+        return address < 16 ? TYPENAMES[address] : 'control' ;
+    }
+
+    get address() {
+        const { events, index } = this;
+        return events.u16[BYTES16 * index + 5];
     }
 
     get target() {
-        return this.events.u16[BYTES16 * this.index + 4];
+        const { events, index } = this;
+        return events.u16[BYTES16 * index + 4];
     }
 
     set target(target) {
-        this.events.u16[BYTES16 * this.index + 4] = target;
+        const { events, index } = this;
+        events.u16[BYTES16 * index + 4] = target;
     }
 
     release() {
@@ -81,6 +98,17 @@ export default class Event {
         this[free]  = Constructor[free];
         Constructor[free] = this;
         return this;
+    }
+
+    toJSON() {
+        const { events, index } = this;
+        return [
+            events.f64[BYTES64 * index],
+            events.u32[BYTES32 * index + 2],
+            events.f32[BYTES32 * index + 3],
+            events.f32[BYTES32 * index + 4],
+            events.f32[BYTES32 * index + 5]
+        ];
     }
 
     toString() {

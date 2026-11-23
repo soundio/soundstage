@@ -1,11 +1,8 @@
 
-import Events from './events.js';
+import { CURVES } from 'sequence/modules/event/curves.js';
 import { schedulers } from './param.js';
 import { beatAtTimeStep, beatAtTimeExponential, timeAtBeatStep, timeAtBeatExponential } from './automation/location.js';
 import { t60 } from './constants.js';
-
-
-const TYPENUMBERS = Events.TYPENUMBERS;
 
 
 /*
@@ -15,7 +12,7 @@ Returns an array representing the automated events queue.
 
 export function getAutomation(param) {
     return param.automation || (
-        param.automation = [0, TYPENUMBERS.set, param.value, 0]
+        param.automation = [0, CURVES.set, param.value, 0]
     );
 }
 
@@ -29,9 +26,9 @@ export function setAutomation(automation, time, curve, value, duration = 0) {
     while (automation[n -= 4] > time);
     n += 4;
 
-    if (curve === TYPENUMBERS.hold || curve === 'hold') {
+    if (curve === CURVES.hold || curve === 'hold') {
         // If following event is linear or exponential
-        if (automation[n + 1] === TYPENUMBERS.linear || automation[n + 1] === TYPENUMBERS.exponential) {
+        if (automation[n + 1] === CURVES.linear || automation[n + 1] === CURVES.exponential) {
             // Retime it to time
             automation[n + 2] = getValueAtEvent(automation, n, time);
             automation[n]     = time;
@@ -41,16 +38,16 @@ export function setAutomation(automation, time, curve, value, duration = 0) {
         }
 
         // If previous event is target
-        if (automation[n - 3] === TYPENUMBERS.target) {
+        if (automation[n - 3] === CURVES.target) {
             // Throw away following events
             automation.length = n;
             // Insert a step at time
-            automation.push(time, TYPENUMBERS.set, getValueAtEvent(automation, n, time), 0);
+            automation.push(time, CURVES.set, getValueAtEvent(automation, n, time), 0);
             return time;
         }
 
         // If previous event is curve
-        if (automation[n - 3] === TYPENUMBERS.curve) {
+        if (automation[n - 3] === CURVES.curve) {
             // Throw away following events
             automation.length = n;
             // TODO!!!!!
@@ -69,9 +66,9 @@ export function setAutomation(automation, time, curve, value, duration = 0) {
         const l = automation.length;
         return automation[l - 4] + (
             // Last event is a target event
-            automation[l - 3] === TYPENUMBERS.target ? automation[l - 1] * t60 :
+            automation[l - 3] === CURVES.target ? automation[l - 1] * t60 :
             // Last event is a curve event
-            automation[l - 3] === TYPENUMBERS.curve ?  automation[l - 1] :
+            automation[l - 3] === CURVES.curve ?  automation[l - 1] :
             0
         );
     }
@@ -99,7 +96,7 @@ function automateEvent(param, time, curve, value, duration = 0) {
     schedulers[curve](param, time, value, duration);
     // Set value at time in automation list
     const automation = getAutomation(param);
-    setAutomation(automation, time, curve, value, duration = 0);
+    return setAutomation(automation, time, curve, value, duration);
 }
 
 export function automate(param, time, curve, value, duration) {
@@ -136,19 +133,33 @@ getValueAtTime(param, time)
 
 // Automation curves as described at:
 // http://webaudio.github.io/web-audio-api/#h4_methods-3
-const interpolate = {
-    // Step
-    [TYPENUMBERS.set]:    (value1, value2, time1, time2, time) => time < time2 ? value1 : value2,
+export const interpolate = {
+    // Set
+    [CURVES.set]: (value1, value2, time1, time2, time) => time < time2 ? value1 : value2,
     // Linear
-    [TYPENUMBERS.linear]: (value1, value2, time1, time2, time) => value1 + (value2 - value1) * (time - time1) / (time2 - time1),
-    // Exponential
-    [TYPENUMBERS.exponential]: (value1, value2, time1, time2, time) => value1 * Math.pow(value2 / value1, (time - time1) / (time2 - time1)),
+    [CURVES.linear]: (value1, value2, time1, time2, time) => (
+        time <= time1 ? value1 :
+        time >= time2 ? value2 :
+        value1 + (value2 - value1) * (time - time1) / (time2 - time1)
+    ),
+    // Exponential (falls back to linear when endpoints cross or touch 0)
+    [CURVES.exponential]: (value1, value2, time1, time2, time) => (
+        time <= time1 ? value1 :
+        time >= time2 ? value2 :
+        value1 * value2 > 0 ?
+            value1 * Math.pow(value2 / value1, (time - time1) / (time2 - time1)) :
+            value1 + (value2 - value1) * (time - time1) / (time2 - time1)
+    ),
     // Target
-    [TYPENUMBERS.target]: (value1, value2, time1, time2, time, duration) => time < time2 ? value1 : value2 + (value1 - value2) * Math.pow(Math.E, (time2 - time) / duration),
+    [CURVES.target]: (value1, value2, time1, time2, time, duration) => (
+        time < time2 ? value1 :
+        duration > 0 ? value2 + (value1 - value2) * Math.exp((time2 - time) / duration) :
+        value2
+    ),
     // TODO: Curve
-    [TYPENUMBERS.curve]:  (value1, value2, time1, time2, time, duration) => {},
+    [CURVES.curve]:  (value1, value2, time1, time2, time, duration) => {},
     // TODO: Hold
-    [TYPENUMBERS.hold]:   () => {}
+    [CURVES.hold]:   () => {}
 };
 
 function getValueBetweenEvents(t1, c1, v1, d1, t2, c2, v2, d2, time) {
@@ -163,13 +174,13 @@ function getValueAtEvent(automation, n, time) {
         // Event is a "target" curve. We walk back the interpolation (recursively)
         // to calculate current value. TODO: check that walking back does not walk
         // off the start of automations!
-        c1 === TYPENUMBERS.target ? interpolate[c1](
+        c1 === CURVES.target ? interpolate[c1](
             getValueAtEvent(automation, n - 4, automation[n]),
             v1, 0, automation[n], time, automation[n + 3]
         ) :
 
         // TODO: I guess we have to do something similar for hold ?
-        c1 === TYPENUMBERS.hold ? interpolate[c1]() :
+        c1 === CURVES.hold ? interpolate[c1]() :
 
         // Return event value
         v1
@@ -199,13 +210,13 @@ export function getValueAtTime(param, time) {
     }
 
     // Time is betwixt events
-    return automation[n + 1] === TYPENUMBERS.linear || automation[n + 1] === TYPENUMBERS.exponential ?
+    return automation[n + 1] === CURVES.linear || automation[n + 1] === CURVES.exponential ?
         getValueBetweenEvents(
             automation[n + 0], automation[n + 1], automation[n + 2], automation[n + 3],
             automation[n + 4], automation[n + 5], automation[n + 6], automation[n + 7],
             time
         ) :
-        getValueAtEvent(events, n, time) ;
+        getValueAtEvent(automation, n, time) ;
 }
 
 
@@ -234,7 +245,15 @@ export function beatAtTimeOfAutomation(automation, time, cache = {}) {
     if (time in cache) return cache[time];
 
     // Sanity check automation list must have events
-    if (window.DEBUG && automation.length < 4) throw new Error('Automation must contain at least one automation event');
+    if (globalThis.DEBUG && automation.length < 4) throw new Error('Automation must contain at least one automation event');
+
+    // Time precedes the earliest automation event: extrapolate linearly
+    // backwards at the opening rate
+    if (time < automation[0]) {
+        const t0 = automation[0];
+        const b0 = beatAtTimeOfAutomation(automation, t0, cache);
+        return b0 + beatAtTimeStep(automation[2], time - t0);
+    }
 
     // Find n of event preceding time
     let n = automation.length;
@@ -253,7 +272,7 @@ export function beatAtTimeOfAutomation(automation, time, cache = {}) {
     // Cache and return beat at t1 plus number of beats between t1 and time
     return cache[time] = b1 + (
         time === t1 ? 0 :
-        c2 === TYPENUMBERS.exponential ? beatAtTimeExponential(v1, v2, t2 - t1, time - t1) :
+        c2 === CURVES.exponential ? beatAtTimeExponential(v1, v2, t2 - t1, time - t1) :
         beatAtTimeStep(v1, time - t1)
     );
 }
@@ -269,20 +288,27 @@ export function timeAtBeatOfAutomation(automation, beat, cache = {}) {
     //if (!beat) return 0;
 
     // Sanity check automation list must have events
-    if (window.DEBUG && automation.length < 4) throw new Error('Automation must contain at least one automation event');
+    if (globalThis.DEBUG && automation.length < 4) throw new Error('Automation must contain at least one automation event');
 
     // Find b1 and n of event preceding beat
     let n  = automation.length;
     let t1;
     let b1 = Infinity;
 
-    while (b1 > beat) {
+    while (n > 0 && b1 > beat) {
         t1 = automation[n -= 4];
         b1 = beatAtTimeOfAutomation(automation, t1, cache);
 //console.log('T1', t1, b1);
     }
 //console.log('B1', b1);
     const v1 = automation[n + 2];
+
+    // Beat precedes the earliest automation event: extrapolate linearly
+    // backwards at the opening rate (or -Infinity if rate is 0)
+    if (beat < b1) {
+        return v1 ? t1 + timeAtBeatStep(v1, beat - b1) : -Infinity;
+    }
+
     const t2 = automation[n + 4];
     const c2 = automation[n + 5];
     const v2 = automation[n + 6];
@@ -291,7 +317,7 @@ export function timeAtBeatOfAutomation(automation, beat, cache = {}) {
     return t1 + (
         beat === b1 ? 0 :
         // TODO!!!!! b2 is not defined ?????
-        c2 === TYPENUMBERS.exponential ? timeAtBeatExponential(v1, v2, b2 - b1, beat - b1) :
+        c2 === CURVES.exponential ? timeAtBeatExponential(v1, v2, b2 - b1, beat - b1) :
         timeAtBeatStep(v1, beat - b1)
     );
 }

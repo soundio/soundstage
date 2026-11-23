@@ -64,13 +64,13 @@ run('Events.parse()', [
     [[0, 'note', 69, 1, 1]],
     [[0, 'note', 69, 0.001, 1]],
     [[1, 'sequence', 'name', 'target', 8]],
-    [[1.1, 'param', 'gain', 0, 'step']],
+    [[1.1, 'param', 'gain', 0, 'set']],
     [[8.012, 'param', 'gain', 0.5, 'target', 3]],
     [
         [0, 'note', 69, 1, 1],
         [0, 'note', 69, 1, 1],
         [1, 'sequence', 'name', 'target', 8],
-        [1.1, 'param', 'gain', 0, 'step'],
+        [1.1, 'param', 'gain', 0, 'set'],
         [8.012, 'param', 'gain', 0.5, 'target', 3],
     ]
 ], function(test, done) {

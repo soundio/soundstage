@@ -4,3 +4,7 @@
 // to skip that file's tests.
 
 import './modules/events/test.js';
+import './modules/sequencer/test.js';
+import './modules/distributor/test.js';
+import './modules/object/test.js';
+import './modules/stage-object/test.js';

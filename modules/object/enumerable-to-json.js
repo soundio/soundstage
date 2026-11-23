@@ -40,7 +40,7 @@ export default function enumerableToJSON(object) {
         // Reject methods and symbols
         if (type === 'function') continue;
         if (type === 'symbol') continue;
-        if (value instanceof AudioBuffer) continue;
+        if (globalThis.AudioBuffer && value instanceof AudioBuffer) continue;
 
         // Transfer value to json
         json[name] =

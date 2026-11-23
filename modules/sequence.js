@@ -20,7 +20,7 @@ readRates(rates, events)
 Rebuilds `rates`, a flat array of `[beat, curve, value, duration]` automation
 events as understood by sequence/modules/location.js, from all rate events in
 `events`. Soundstage type numbers (set, linear, exponential, target, curve)
-coincide with sequence CURVES numbers (step, linear, exponential, target,
+coincide with sequence CURVES numbers (set, linear, exponential, target,
 curve), so types are copied straight across. Ramps are preserved: the curve
 type of a rate event describes the curve *arriving* at it, which is what
 location.js expects.

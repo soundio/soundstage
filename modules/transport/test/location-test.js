@@ -47,7 +47,7 @@ run('location { beatAtLocation, locationAtBeat } - [...](1)', [0,16,0,1], functi
 });
 
 run('location { beatAtLocation, locationAtBeat } - [...](2)', [0,16,20,0,1,5], function(test, done) {
-	var events = [[0, "rate", 4, "step"], [16, "rate", 2, "step"]];
+	var events = [[0, "rate", 4, "set"], [16, "rate", 2, "set"]];
 	var seed   = [0, "rate", 2];
 
 	test(beatAtLocation(events, seed, 0));
@@ -64,7 +64,7 @@ run(
 	'location { beatAtLocation, locationAtBeat } - [...](2)',
 	[0, true, true, true, 0, true, true],
 	function(test, done) {
-		var events = [[0, "rate", 4, "step"], [16, "rate", 2, "exponential"]];
+		var events = [[0, "rate", 4, "set"], [16, "rate", 2, "exponential"]];
 		var seed   = [0, "rate", 2];
 
 		test(beatAtLocation(events, seed, 0));
@@ -120,7 +120,7 @@ run('location { timeAtBeatExponential }',
 
 run('location { beatAtTimeOfAutomation, timeAtBeatOfAutomation } - []', [0,4,0,2], function(test, done) {
 	var events = [];
-	var seed   = { time: 0, value: 2, curve: 'step' };
+	var seed   = { time: 0, value: 2, curve: 'set' };
 
 	test(beatAtTimeOfAutomation(events, seed, 0));
 	test(beatAtTimeOfAutomation(events, seed, 2));
@@ -131,8 +131,8 @@ run('location { beatAtTimeOfAutomation, timeAtBeatOfAutomation } - []', [0,4,0,2
 });
 
 run('location { beatAtTimeOfAutomation, timeAtBeatOfAutomation } - [...](1)', [0,16,0,1], function(test, done) {
-	var events = [{ time: 0, value: 4, curve: 'step' }];
-	var seed   = { time: 0, value: 2, curve: 'step' };
+	var events = [{ time: 0, value: 4, curve: 'set' }];
+	var seed   = { time: 0, value: 2, curve: 'set' };
 
 	test(beatAtTimeOfAutomation(events, seed, 0));
 	test(beatAtTimeOfAutomation(events, seed, 4));
@@ -145,8 +145,8 @@ run('location { beatAtTimeOfAutomation, timeAtBeatOfAutomation } - [...](1)', [0
 run('location { beatAtTimeOfAutomation, timeAtBeatOfAutomation } - [...](2)',
 	[0, 16, 20, 0, 1, 5],
 	function(test, done) {
-		var events = [{ time: 0, value: 4, curve: 'step' }, { time: 4, value: 2, curve: 'step' }];
-		var seed   = { time: 0, value: 2, curve: 'step' };
+		var events = [{ time: 0, value: 4, curve: 'set' }, { time: 4, value: 2, curve: 'set' }];
+		var seed   = { time: 0, value: 2, curve: 'set' };
 
 		test(beatAtTimeOfAutomation(events, seed, 0));
 		test(beatAtTimeOfAutomation(events, seed, 4));
@@ -164,8 +164,8 @@ run('location { beatAtTimeOfAutomation, timeAtBeatOfAutomation } - [...](2)',
 run('location { beatAtTimeOfAutomation, timeAtBeatOfAutomation } - [...](2)',
 	[0, true, true, true, 0, true, true],
 	function(test, done) {
-		var events = [{ time: 0, value: 4, curve: 'step' }, { time: 4, value: 2, curve: 'exponential' }];
-		var seed   = { time: 0, value: 2, curve: 'step' };
+		var events = [{ time: 0, value: 4, curve: 'set' }, { time: 4, value: 2, curve: 'exponential' }];
+		var seed   = { time: 0, value: 2, curve: 'set' };
 
 		test(0,    beatAtTimeOfAutomation(events, seed, 0));
 		test(true, beatAtTimeOfAutomation(events, seed, 1) > 2 && beatAtTimeOfAutomation(events, seed, 1) < 4);

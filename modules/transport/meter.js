@@ -1,6 +1,6 @@
 
 import nothing from 'fn/nothing.js';
-import Events  from '../events.js';
+import Event   from 'sequence/modules/event.js';
 
 
 const assign = Object.assign;
@@ -50,7 +50,7 @@ assign(Meter.prototype, {
     Returns the bar number at a given `beat`.
     **/
     barAtBeat: function(beat) {
-        return barAtBeat(this.events && this.events.filter(Events.isMeterEvent) || nothing, beat);
+        return barAtBeat(this.events && this.events.filter(Event.isMeter) || nothing, beat);
     },
 
     /**
@@ -58,7 +58,7 @@ assign(Meter.prototype, {
     Returns the beat at the start of a given `bar`.
     **/
     beatAtBar: function(bar) {
-        return beatAtBar(this.events && this.events.filter(Events.isMeterEvent) || nothing, bar);
+        return beatAtBar(this.events && this.events.filter(Event.isMeter) || nothing, bar);
     },
 
     /**

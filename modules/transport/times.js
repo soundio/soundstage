@@ -1,7 +1,7 @@
 
 import compileWorker from 'fn/compile-worker.js';
-import Stream   from 'fn/stream.js';
-import remove   from 'fn/remove.js';
+import ColdStream    from 'fn/stream/cold-stream.js';
+import remove        from 'fn/remove.js';
 import { rslashfilename } from '../regexp.js';
 import { log } from '../log.js';
 
@@ -20,7 +20,7 @@ const worker = compileWorker(`
     const commands = {
         start: (data) => {
             interval = setInterval(
-                () => this.postMessage(++count),
+                () => self.postMessage(++count),
                 data.duration * 1000
             );
         },
@@ -31,7 +31,7 @@ const worker = compileWorker(`
         }
     };
 
-    this.onmessage = (e) => {
+    self.onmessage = (e) => {
         commands[e.data.command](e.data);
     };
 `);
@@ -46,6 +46,12 @@ let count = 0;
 
 
 function addStream(stream) {
+    // Guard against registering an already-active stream twice on rapid stop/start
+    if (streams.includes(stream)) {
+        stream.push(count);
+        return;
+    }
+
     // Add this to list of streams to push times to
     streams.push(stream);
 
@@ -74,7 +80,7 @@ worker.onmessage = function frame(e) {
 };
 
 
-export default class TimesStream extends Stream {
+export default class TimesStream extends ColdStream {
     constructor(context) {
         // If a TimesStream is cached against context return it
         let n = -1;
@@ -96,7 +102,7 @@ export default class TimesStream extends Stream {
         if (time === this.currentTime) return;
 
         // Push frame time
-        Stream.push(this, time);
+        ColdStream.push(this, time);
         this.currentTime = time;
     }
 
@@ -139,7 +145,7 @@ export default class TimesStream extends Stream {
 
     stop() {
         removeStream(this);
-        return Stream.stop(this);
+        return ColdStream.stop(this);
     }
 
     static lookahead = 0.125;

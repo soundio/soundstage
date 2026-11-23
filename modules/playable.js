@@ -19,7 +19,7 @@ Playable properties are non-enumerable, so they do not stringify to JSON.
 import id from 'fn/id.js';
 import StatusSignal, { IDLE, CUED, PLAYING } from './status-signal.js';
 
-const DEBUG  = window.DEBUG;
+const DEBUG  = globalThis.DEBUG;
 const define = Object.defineProperties;
 
 const properties = {

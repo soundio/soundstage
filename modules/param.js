@@ -3,22 +3,19 @@
 import './param/cancel-and-hold.js';
 
 // Imports
-import Events from './events.js';
+import { CURVES } from 'sequence/modules/event/curves.js';
 import { t30, t60, t90 } from './constants.js';
-
-
-const TYPENUMBERS = Events.TYPENUMBERS;
 
 
 const assign = Object.assign;
 
 
 export function isAudioParam(object) {
-    return window.AudioParam && AudioParam.prototype.isPrototypeOf(object);
+    return !!(globalThis.AudioParam && AudioParam.prototype.isPrototypeOf(object));
 }
 
 export function isAudioParamLike(object) {
-    return !!object.setValueAtTime;
+    return !!(object && object.setValueAtTime);
 }
 
 
@@ -138,6 +135,9 @@ export function detuneToRate(cents) {
 }
 
 
+/**
+schedulers
+**/
 
 export const schedulers = {
     set:         (param, time, value) => param.setValueAtTime(value, time),
@@ -150,13 +150,13 @@ export const schedulers = {
 };
 
 assign(schedulers, {
-    [TYPENUMBERS.set]:         schedulers.set,
-    [TYPENUMBERS.linear]:      schedulers.linear,
-    [TYPENUMBERS.exponential]: schedulers.exponential,
-    [TYPENUMBERS.target]:      schedulers.target,
-    [TYPENUMBERS.curve]:       schedulers.curve,
-    [TYPENUMBERS.hold]:        schedulers.hold,
-    [TYPENUMBERS.cancel]:      schedulers.cancel
+    [CURVES.set]:         schedulers.set,
+    [CURVES.linear]:      schedulers.linear,
+    [CURVES.exponential]: schedulers.exponential,
+    [CURVES.target]:      schedulers.target,
+    [CURVES.curve]:       schedulers.curve,
+    [CURVES.hold]:        schedulers.hold,
+    [CURVES.cancel]:      schedulers.cancel
 });
 
 

@@ -35,7 +35,7 @@ export default overload(get(1), {
     }),
 
     // name value [curve]
-    'param': capture(/^(\w+)\s+([-\d\.]+)(?:\s+(step|linear|exponential|target|curve))?\s*/, {
+    'param': capture(/^(\w+)\s+([-\d\.]+)(?:\s+(set|linear|exponential|target|curve))?\s*/, {
         1: (event, captures) => {
             event[1] = captures[1] + '.set';
             event[2] = parseFloat(captures[2]);

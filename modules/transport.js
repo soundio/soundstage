@@ -7,8 +7,9 @@ import Times    from './transport/times.js';
 import Frames   from './transport/frames.js';
 import Sink     from '../nodes/sink.js';
 import { connect, disconnect }  from './connect.js';
+import { timeAtDomTime }        from './context.js';
+import { CURVES } from 'sequence/modules/event/curves.js';
 import { barAtBeat, beatAtBar } from './transport/meter.js';
-import Events   from './events.js';
 import {
     automate,
     getAutomation,
@@ -98,11 +99,10 @@ export default class Transport extends Playable {
 
     /**
     .beatAtTime(time)
-    Returns the transport beat position at the specified `time`.
+    Returns the transport beat position at the specified `time`. Times before
+    `.startTime` extrapolate linearly backwards at the opening rate.
     **/
     beatAtTime(time) {
-        if (window.DEBUG && time < 0) { throw new Error('Transport.beatAtTime() does not accept -ve values'); }
-
         // If we are not running we will always be and have always been at this beat
         if (this.status === 'idle') return this.#beat;
 
@@ -114,7 +114,8 @@ export default class Transport extends Playable {
     /**
     .timeAtBeat(beat)
     Converts a beat position to a time value, taking into account the transport's
-    rate parameter and start time. Returns the time at the specified `beat`.
+    rate parameter and start time. Beats preceding the start beat (including
+    negative beats) extrapolate linearly backwards at the opening rate.
     **/
     timeAtBeat(beat) {
         if (this.status === 'idle') {
@@ -130,9 +131,17 @@ export default class Transport extends Playable {
                 this.context.currentTime ;
         }
 
-        if (window.DEBUG && beat < 0) { throw new Error('Transport.timeAtBeat() does not accept -ve values.'); }
         const automation = getAutomation(this.#node.offset);
         return timeAtBeatOfAutomation(automation, beat, this.#beatsCache);
+    }
+
+    /**
+    .timeAtDomTime(domTime = performance.now())
+    Converts a DOMHighResTimeStamp (`performance.now()` or `event.timeStamp`)
+    to AudioContext output time, applying `config.latencyCompensationOffset`.
+    **/
+    timeAtDomTime(domTime = performance.now()) {
+        return timeAtDomTime(this.context, domTime);
     }
 
     /**
@@ -220,7 +229,7 @@ console.log('Transport.start()', this.startTime);
 
         // Purge automation and set a new rate automation event
         purgeAutomation(this.#node.offset);
-        automate(this.#node.offset, this.startTime, Events.TYPENUMBERS.set, this.#rate);
+        automate(this.#node.offset, this.startTime, CURVES.set, this.#rate);
 
         // Reset the frames stream's current time to match transport's start time
         this.frames.currentTime = this.startTime;
@@ -247,11 +256,12 @@ console.log('Transport.start()', this.startTime);
 console.log('Transport.stop()', this.stopTime);
         this.#beat = this.beatAtTime(this.stopTime);
         this.#rate = getValueAtTime(this.#node.offset, this.stopTime);
-        automate(this.#node.offset, this.stopTime, Events.TYPENUMBERS.set, 0);
+        automate(this.#node.offset, this.stopTime, CURVES.set, 0);
 
-        // If we need to stop immediately. Otherwise, the frames stream's push
-        // method stops when it reaches .stopTime
-        if (this.stopTime <= this.context.currentTime) this.#times.stop();
+        // Stop times immediately if currentTime or lookahead frames already reached stopTime
+        if (this.#times && (this.stopTime <= this.context.currentTime || this.frames.currentTime >= this.stopTime)) {
+            this.#times.stop();
+        }
         return this;
     }
 
@@ -302,7 +312,7 @@ console.log('Transport.stop()', this.stopTime);
         }
 
         if (this.status === 'running') {
-            automate(this.#node.offset, this.context.currentTime, 'step', rate);
+            automate(this.#node.offset, this.context.currentTime, 'set', rate);
         }
         else {
             this.#rate = rate;
@@ -329,7 +339,7 @@ console.log('Transport.stop()', this.stopTime);
         }
 
         if (this.status === 'running') {
-            automate(this.#node.offset, this.context.currentTime, Events.TYPENUMBERS.set, tempo / 60);
+            automate(this.#node.offset, this.context.currentTime, CURVES.set, tempo / 60);
         }
         else {
             this.#rate = tempo / 60;
