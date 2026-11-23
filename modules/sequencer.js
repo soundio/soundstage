@@ -7,6 +7,7 @@ import Transform  from 'sequence/modules/transform.js';
 import { beatAtLocation, locationAtBeat } from 'sequence/modules/location.js';
 import { resetRates, isIdentityRates, readRateEvents } from 'sequence/modules/rates.js';
 import { interpolate } from './automation.js';
+import { t60 } from './constants.js';
 import Events from './events.js';
 import Event  from './events/event.js';
 
@@ -24,9 +25,9 @@ Coordinate terminology used throughout this module:
 - `time`     : AudioContext time in seconds
 
 Each `Sequencer` works strictly in its own local beat space and transforms all
-slots written during a slice (its own leaves, flushed `#stops`, and any events
-written by nested children) in place on `#events` into `this.parent`'s space
-before returning:
+slots written during a slice (its own leaves, flushed `#stops`, lookahead ramps,
+chased notes/controls, and any events written by nested children) in place on
+`#events` into `this.parent`'s space before returning:
 
 ```
 Transport (root parent)
@@ -35,12 +36,27 @@ Transport (root parent)
        │  ◀── child writes slots in root beats ─────┘
        ├─ transformEvents() -> transport beats
        ├─ beatsToTimes()    -> AudioContext seconds (when downstream attached)
+       ├─ #cued / #cuedControls (future stop pullback & seek-time control hold)
        └─ #emitRange()      -> sorted Stream.push(i)
 ```
 
 Only sequencers with downstream consumers (`this[0]`) convert parent beats to
-AudioContext seconds, sort, and emit slot indices — keeping nested children
-free to bubble beat-domain events cleanly up arbitrary nesting depths.
+AudioContext seconds, track emitted future stops/controls, sort, and emit slot
+indices — keeping nested children free to bubble beat-domain events cleanly up
+arbitrary nesting depths.
+
+Control-event handling:
+- **Ramp lookahead:** `linear` and `exponential` ramps affect `AudioParam`s
+  before their scheduled timestamp, so each slice looks ahead past `b2` (up to
+  `stopBeat`) for the first control event of each automated param and schedules
+  it early when it is a ramp, deduplicating subsequent frames via `#ramps`.
+- **Chasing:** On the first frame after a mid-sequence `.start()` or `.seek()`,
+  both spanning notes and automated control values (`set`, `linear`,
+  `exponential`, `target`, `hold`) are chased at `b1`.
+- **Seek holds:** On `.seek()` (or retrigger), any `(target, param)` with
+  previously scheduled future automation past the cut receives a `param.hold`
+  at the cut before post-cut controls are scheduled. `.stop()` leaves in-flight
+  parameter automations undisturbed so release tails glide naturally.
 **/
 
 const BYTES     = Event.BYTES;
@@ -49,7 +65,8 @@ const BYTES32   = BYTES / 4;
 const BYTES64   = BYTES / 8;
 const MAX_DEPTH = 32;
 
-// Scratch array for tracking distinct control params during meta sync and ramp lookahead
+// Shared scratch param list used by #syncMeta, #chaseControls, and ramp lookahead.
+// Safe to share at module scope ONLY because all three finish before child.push() runs.
 const scratchParams = [];
 
 // True when a packed control address is a lookahead ramp (linear or exponential)
@@ -57,6 +74,32 @@ function isRampAddress(addr) {
     if (addr < 16 || addr >= NOTE_ADDRESS) return false;
     const curve = unpackCurve(addr);
     return curve === CURVES.linear || curve === CURVES.exponential;
+}
+
+// Store or update a param's cached lookahead ramp in flat parallel arrays
+function setRamp(ramps, param, ev, addr) {
+    const r = ramps.params.indexOf(param);
+    if (r >= 0) {
+        ramps.events[r] = ev;
+        ramps.beats[r]  = ev[0];
+        ramps.values[r] = ev[3];
+        ramps.addrs[r]  = addr;
+    }
+    else {
+        ramps.params.push(param);
+        ramps.events.push(ev);
+        ramps.beats.push(ev[0]);
+        ramps.values.push(ev[3]);
+        ramps.addrs.push(addr);
+    }
+}
+
+// True when `ev` matches the cached lookahead ramp at index `r` identically
+function matchesRamp(ramps, r, ev, addr) {
+    return ramps.events[r] === ev
+        && ramps.beats[r] === ev[0]
+        && ramps.values[r] === ev[3]
+        && ramps.addrs[r] === addr;
 }
 
 // Find latest control event for `param` at index < `endIndex`, or -1
@@ -389,8 +432,8 @@ Matches sequence/modules/events/by-priority.js for live event types:
 higher priority sorts earlier when two events share the same timestamp.
 */
 function priority(address) {
-    return address === TYPES.stop ? 6 :
-        address === TYPES.start ? 5 :
+    return address === TYPES.stop ? 2 :
+        address === TYPES.start ? 1 :
         0 ;
 }
 
@@ -617,6 +660,107 @@ function flushCued(cued, events, identifier, cutTime, nowTime) {
     cued.size = write;
 }
 
+/*
+trackControls(keys, times, events, i0, i1, nowTime)
+Scans converted-to-seconds slots `[i0, i1)` in `events` and records the latest
+effective end time (in seconds) for each `(target, param)` whose scheduled
+automation extends past `nowTime`.
+*/
+function trackControls(keys, times, events, i0, i1, nowTime) {
+    const f64 = events.f64;
+    const f32 = events.f32;
+    const u16 = events.u16;
+
+    for (let idx = i0; idx < i1; idx++) {
+        const addr = u16[BYTES16 * idx + 5];
+        if (addr < 16 || addr >= NOTE_ADDRESS) continue;
+
+        const curve = unpackCurve(addr);
+        if (curve === CURVES.hold || curve === CURVES.cancel) continue;
+
+        // Compute effective automation end time (including target/curve tail)
+        const t0      = f64[BYTES64 * idx];
+        const dur     = f32[BYTES32 * idx + 5];
+        const endTime = curve === CURVES.target ? t0 + dur * t60 :
+            curve === CURVES.curve ? t0 + dur :
+            t0 ;
+        if (endTime <= nowTime) continue;
+
+        // Pack (target, param) into a single 28-bit unsigned key and keep max endTime
+        const key = ((u16[BYTES16 * idx + 4] << 12) | unpackParam(addr)) >>> 0;
+        const pos = keys.indexOf(key);
+        if (pos >= 0) {
+            if (endTime > times[pos]) times[pos] = endTime;
+        }
+        else {
+            keys.push(key);
+            times.push(endTime);
+        }
+    }
+}
+
+/*
+pruneCuedControls(keys, times, nowTime)
+Drops tracked `(target, param)` entries whose latest scheduled automation has
+elapsed (`endTime <= nowTime`), compacting both parallel arrays in place.
+*/
+function pruneCuedControls(keys, times, nowTime) {
+    let write = 0;
+
+    for (let i = 0; i < keys.length; i++) {
+        if (times[i] > nowTime) {
+            if (write !== i) {
+                keys[write]  = keys[i];
+                times[write] = times[i];
+            }
+            write++;
+        }
+    }
+
+    keys.length  = write;
+    times.length = write;
+}
+
+/*
+flushCuedControls(keys, times, events, cutTime, nowTime)
+Emits `param.hold` at `cutTime` (already in AudioContext seconds) for every
+tracked `(target, param)` whose scheduled automation extends past `cutTime`,
+retaining entries at `cutTime` only when `cutTime > nowTime`.
+*/
+function flushCuedControls(keys, times, events, cutTime, nowTime) {
+    let write = 0;
+
+    for (let i = 0; i < keys.length; i++) {
+        const key     = keys[i];
+        const endTime = times[i];
+
+        // Previously scheduled automation extends past cutTime: arrest it with hold
+        if (endTime > cutTime) {
+            const target = key >>> 12;
+            const param  = key & 0x0FFF;
+            events.writeControl(cutTime, target, packAddress(param, CURVES.hold), 0, 0);
+
+            // Keep entry at cutTime if cut itself is still in the future
+            if (cutTime > nowTime) {
+                keys[write]  = key;
+                times[write] = cutTime;
+                write++;
+            }
+        }
+        // Still-future automation finishing at or before cutTime: keep untouched
+        else if (endTime > nowTime) {
+            if (write !== i) {
+                keys[write]  = key;
+                times[write] = endTime;
+            }
+            write++;
+        }
+    }
+
+    keys.length  = write;
+    times.length = write;
+}
+
 
 export default class Sequencer extends Stream {
     // Shared id generator for pairing start and stop events
@@ -626,37 +770,41 @@ export default class Sequencer extends Stream {
     // Event transform applied when bubbling local events to parent space
     #transform;
     // Cached rate automation table (rebuilt when sequence.events.version changes)
-    #rates          = [0, CURVES.set, 1, 0];
+    #rates             = [0, CURVES.set, 1, 0];
     // Cached SequenceEvent list rebuilt when sequence.events.version changes
     #sequenceEvents    = [];
     // Cached ControlEvent list rebuilt when sequence.events.version changes
     #controlEvents     = [];
     // Count of distinct automated params in #controlEvents for early lookahead exit
     #controlParamCount = 0;
-    // Last lookahead-emitted ramp record per param id to avoid duplicate scheduling (lazy)
+    // Flat lookahead ramp dedup cache { params, events, beats, values, addrs } (lazy)
     #ramps             = null;
     // Last seen sequence.events.version for cache invalidation
     #version           = undefined;
     // Active child Sequencers keyed by triggering SequenceEvent
-    #children       = new Map();
+    #children          = new Map();
     // Reusable frame object passed to child.push() (count stamps active children)
-    #frame             = { count: 0, b1: 0, b2: 0, chase: false, cancel: false };
+    #frame             = { count: 0, b1: 0, b2: 0, chase: false };
     // Deferred note-offs held in local beats (lazily allocated on first read slice)
-    #stops          = null;
+    #stops             = null;
     // Emitted future note-offs held in AudioContext seconds for cut/stop pullback (lazy)
-    #cued           = null;
+    #cued              = null;
+    // Packed (target << 12) | param keys for emitted future controls on root (lazy)
+    #cuedKeys          = null;
+    // Latest scheduled end times (seconds) parallel to #cuedKeys (lazy)
+    #cuedTimes         = null;
     // Scratch index array for sorting emitted slots (lazily allocated when downstream exists)
-    #order          = null;
+    #order             = null;
     // End location of the last processed frame, used for immediate stop() flushes
-    #lastLocation   = 0;
+    #lastLocation      = 0;
     // End beat (b2) of the last pushed frame for this active run (lookahead frontier)
-    #frontier       = undefined;
+    #frontier          = undefined;
     // Queued parent location at which a pending seek() cut will take effect
-    #seekLocation   = undefined;
+    #seekLocation      = undefined;
     // Target local beat to jump to when #seekLocation is reached
-    #seekBeat       = 0;
-    // True on the first frame after a mid-sequence start/seek to chase spanning notes
-    #chasing        = false;
+    #seekBeat          = 0;
+    // True on the first frame after a mid-sequence start/seek to chase spanning notes/controls
+    #chasing           = false;
 
     constructor(parent, identifier, events, sequence, target = 0, transform = Transform.identity) {
         super();
@@ -782,7 +930,9 @@ export default class Sequencer extends Stream {
     .seek(location, beat = 0)
     Schedules a sample-accurate jump to local `beat` at parent `location`. When
     `location` falls inside the already-scheduled frontier, flushes active and
-    cued note stops and backfills `[location, frontier)` immediately; otherwise
+    cued note stops, emits `param.hold` for any `(target, param)` with future
+    scheduled automation past the cut, chases spanning notes and control values
+    at `beat`, and backfills `[location, frontier)` immediately; otherwise
     queues the cut for the future frame containing `location`.
 
     When called while idle, updates `.startBeat` without starting playback.
@@ -798,25 +948,13 @@ export default class Sequencer extends Stream {
         const frontier = this.#getFrontier();
         if (frontier !== undefined && location < frontier && !(this.parent instanceof Sequencer)) {
             const startIndex = this.#events.size;
+            const nowTime    = this[0] ? this.#getNowTime(location, false) : Infinity;
+            const cutTime    = this[0] ? this.parent.timeAtBeat(location) : undefined;
 
-            // Flush active notes, children, and any lookahead ramps past cut in parent beats
-            this.#flushCut(location, false, true);
-            const cutEnd  = this.#events.size;
-            const nowTime = this[0] ? this.#getNowTime(location, false) : Infinity;
-
-            // Convert pre-cut stops to seconds, pull cued stops back, and track new stops
-            if (this[0]) {
-                const cutTime = this.parent.timeAtBeat(location);
-                beatsToTimes(this.#events, startIndex, cutEnd, this.parent);
-                if (this.#cued && this.#cued.size) {
-                    flushCued(this.#cued, this.#events, this.#identifier, cutTime, nowTime);
-                }
-                this.#trackStops(startIndex, cutEnd, nowTime);
-            }
-            else {
-                trackStops(null, this.#events, startIndex, cutEnd, this.#identifier, Infinity);
-                if (this.#cued && this.#cued.size) pruneCued(this.#cued, this.#identifier, Infinity);
-            }
+            // Flush active notes & children at cut, convert to seconds, and pull/hold cued events
+            this.#flushCut(location, false);
+            this.#commitBeats(startIndex, this.#events.size, nowTime);
+            this.#flushPendingCued(cutTime, nowTime, true);
 
             // Re-anchor and backfill remaining lookahead window [location, frontier)
             this.startLocation = location;
@@ -829,16 +967,9 @@ export default class Sequencer extends Stream {
             this.#lastLocation = frontier;
             this.#frontier     = frontier;
 
-            // Convert post-cut slice to seconds, track its future stops, and emit combined batch
-            if (this[0]) {
-                const postEnd = this.#events.size;
-                beatsToTimes(this.#events, postIndex, postEnd, this.parent);
-                this.#trackStops(postIndex, postEnd, nowTime);
-                this.#emitRange(startIndex, postEnd);
-            }
-            else {
-                trackStops(null, this.#events, postIndex, this.#events.size, this.#identifier, Infinity);
-            }
+            // Convert post-cut slice to seconds, track new future events, and emit combined batch
+            this.#commitBeats(postIndex, this.#events.size, nowTime);
+            if (this[0]) this.#emitRange(startIndex, this.#events.size);
             return this;
         }
 
@@ -861,23 +992,11 @@ export default class Sequencer extends Stream {
         // No location: flush active stops, cued stops & children immediately and close stream
         if (location === undefined) {
             const startIndex = this.#events.size;
+            const cutTime    = this[0] ? this.parent.timeAtBeat(this.#lastLocation) : undefined;
             this.#flushCut(this.#lastLocation, true);
-
-            // Convert to seconds, pull & release all cued stops, and emit on root
-            if (this[0]) {
-                const beatEnd = this.#events.size;
-                beatsToTimes(this.#events, startIndex, beatEnd, this.parent);
-                trackStops(null, this.#events, startIndex, beatEnd, this.#identifier, Infinity);
-                if (this.#cued && this.#cued.size) {
-                    const cutTime = this.parent.timeAtBeat(this.#lastLocation);
-                    flushCued(this.#cued, this.#events, this.#identifier, cutTime, Infinity);
-                }
-                this.#emitRange(startIndex, this.#events.size);
-            }
-            else if (!(this.parent instanceof Sequencer)) {
-                trackStops(null, this.#events, startIndex, this.#events.size, this.#identifier, Infinity);
-                if (this.#cued && this.#cued.size) pruneCued(this.#cued, this.#identifier, Infinity);
-            }
+            this.#commitBeats(startIndex, this.#events.size, Infinity);
+            this.#flushPendingCued(cutTime, Infinity, false);
+            if (this[0]) this.#emitRange(startIndex, this.#events.size);
 
             this.startLocation = undefined;
             this.stopLocation  = undefined;
@@ -898,24 +1017,12 @@ export default class Sequencer extends Stream {
         const frontier = this.#getFrontier();
         if (frontier !== undefined && location <= frontier && !(this.parent instanceof Sequencer)) {
             const startIndex = this.#events.size;
+            const nowTime    = this[0] ? this.#getNowTime(location, false) : Infinity;
+            const cutTime    = this[0] ? this.parent.timeAtBeat(location) : undefined;
             this.#flushCut(location, false);
-
-            // Convert to seconds, pull cued stops back to cutTime, and emit
-            if (this[0]) {
-                const beatEnd = this.#events.size;
-                const nowTime = this.#getNowTime(location, false);
-                const cutTime = this.parent.timeAtBeat(location);
-                beatsToTimes(this.#events, startIndex, beatEnd, this.parent);
-                if (this.#cued && this.#cued.size) {
-                    flushCued(this.#cued, this.#events, this.#identifier, cutTime, nowTime);
-                }
-                this.#trackStops(startIndex, beatEnd, nowTime);
-                this.#emitRange(startIndex, this.#events.size);
-            }
-            else {
-                trackStops(null, this.#events, startIndex, this.#events.size, this.#identifier, Infinity);
-                if (this.#cued && this.#cued.size) pruneCued(this.#cued, this.#identifier, Infinity);
-            }
+            this.#commitBeats(startIndex, this.#events.size, nowTime);
+            this.#flushPendingCued(cutTime, nowTime, false);
+            if (this[0]) this.#emitRange(startIndex, this.#events.size);
 
             this.startLocation = undefined;
             this.stopLocation  = undefined;
@@ -941,10 +1048,10 @@ export default class Sequencer extends Stream {
         const { b1, b2 } = frame;
         const startLoc   = this.startLocation;
 
-        // Ignore frame if idle, pruning any elapsed cued stops from an earlier run
+        // Ignore frame if idle, pruning any elapsed cued stops/controls from an earlier run
         if (startLoc === undefined) {
-            if (this.#cued && this.#cued.size) {
-                pruneCued(this.#cued, this.#identifier, this.#getNowTime(b1, true));
+            if (this[0] && ((this.#cued && this.#cued.size) || (this.#cuedKeys && this.#cuedKeys.length))) {
+                this.#flushPendingCued(undefined, this.#getNowTime(b1, true), false);
             }
             return;
         }
@@ -954,8 +1061,8 @@ export default class Sequencer extends Stream {
         const stopLoc  = this.stopLocation !== undefined ? this.stopLocation : Infinity;
         const stopping = stopLoc <= b2;
         if (!stopping && (b2 <= b1 || b2 <= startLoc)) {
-            if (this.#cued && this.#cued.size) {
-                pruneCued(this.#cued, this.#identifier, this.#getNowTime(b1, true));
+            if (this[0] && ((this.#cued && this.#cued.size) || (this.#cuedKeys && this.#cuedKeys.length))) {
+                this.#flushPendingCued(undefined, this.#getNowTime(b1, true), false);
             }
             return;
         }
@@ -968,6 +1075,8 @@ export default class Sequencer extends Stream {
         this.#lastLocation = l2;
         this.#frontier     = b2;
         const startIndex   = this.#events.size;
+        let commitStart    = startIndex;
+        let didSeek        = false;
 
         if (l1 < l2) {
             const seekLoc = this.#seekLocation;
@@ -975,18 +1084,26 @@ export default class Sequencer extends Stream {
             // A queued seek falls inside this frame: split frame at cut
             if (seekLoc !== undefined && seekLoc < l2) {
                 const cut = seekLoc < l1 ? l1 : seekLoc;
+                didSeek = true;
 
-                // 1a. Play pre-cut slice at the previous position (clamped to cut, cancelling future ramps)
+                // 1a. Play pre-cut slice at the previous position (clamped to cut)
                 if (l1 < cut) {
-                    this.#readSlice(l1, cut, chase, cut, true);
+                    this.#readSlice(l1, cut, chase, cut);
                 }
 
-                // 1b. Flush all sounding notes, children & future ramps at cut, then re-anchor
-                this.#flushCut(cut, false, true);
+                // 1b. Flush pre-cut stops & children, commit pre-cut slice, and hold future controls
+                this.#flushCut(cut, false);
+                const nowTime = this[0] ? this.#getNowTime(b1, true) : Infinity;
+                const cutTime = this[0] ? this.parent.timeAtBeat(cut) : undefined;
+                this.#commitBeats(startIndex, this.#events.size, nowTime);
+                this.#flushPendingCued(cutTime, nowTime, true);
+
+                // Re-anchor for post-cut slice
                 this.startLocation = cut;
                 this.startBeat     = this.#seekBeat;
                 this.#seekLocation = undefined;
                 this.#chasing      = this.startBeat > 0;
+                commitStart        = this.#events.size;
 
                 // 1c. Play post-cut slice from the new position within the same frame
                 if (cut < l2) {
@@ -1004,34 +1121,17 @@ export default class Sequencer extends Stream {
 
         // If frame reaches stopLocation, flush all remaining stops and children
         if (stopping) {
-            this.#flushCut(stopLoc, false, !!frame.cancel);
+            this.#flushCut(stopLoc, false);
         }
 
-        // Convert beats to times, maintain cued stops, and emit when downstream exists
-        if (this[0]) {
-            const beatEnd = this.#events.size;
-            const nowTime = this.#getNowTime(b1, true);
-            beatsToTimes(this.#events, startIndex, beatEnd, this.parent);
-
-            // Prune elapsed cued stops (or pull any past stopLoc when stopping)
-            if (this.#cued && this.#cued.size) {
-                if (stopping) {
-                    flushCued(this.#cued, this.#events, this.#identifier, this.parent.timeAtBeat(stopLoc), nowTime);
-                }
-                else {
-                    pruneCued(this.#cued, this.#identifier, nowTime);
-                }
-            }
-
-            // Track newly written future stops and emit sorted slice
-            this.#trackStops(startIndex, beatEnd, nowTime);
-            this.#emitRange(startIndex, this.#events.size);
+        // Convert remaining beat slots to seconds, maintain cued events, and emit
+        const nowTime = this[0] ? this.#getNowTime(b1, true) : Infinity;
+        this.#commitBeats(commitStart, this.#events.size, nowTime);
+        if (!didSeek || stopping) {
+            const cutTime = stopping && this[0] ? this.parent.timeAtBeat(stopLoc) : undefined;
+            this.#flushPendingCued(cutTime, nowTime, false);
         }
-        else if (!(this.parent instanceof Sequencer)) {
-            // Unpiped root sequencer: free voice ids immediately to avoid leaks
-            trackStops(null, this.#events, startIndex, this.#events.size, this.#identifier, Infinity);
-            if (this.#cued && this.#cued.size) pruneCued(this.#cued, this.#identifier, Infinity);
-        }
+        if (this[0]) this.#emitRange(startIndex, this.#events.size);
 
         // Return to idle once stopLocation is reached (staying piped for reuse)
         if (stopping) {
@@ -1045,14 +1145,14 @@ export default class Sequencer extends Stream {
     // Current lookahead scheduling frontier in parent location space, or undefined
     #getFrontier() {
         const parent = this.parent;
-        // Live Transport: ask Frames for the exact scheduled frontier while running
+        // Live Transport: Frames.currentTime starts at 0 and is > 0 once at least one frame has run
         if (parent.frames && parent.status !== 'idle' && parent.frames.currentTime) {
             return parent.beatAtTime(parent.frames.currentTime);
         }
         return this.#frontier;
     }
 
-    // Safe past timestamp in AudioContext seconds for pruning elapsed cued stops
+    // Safe past timestamp in AudioContext seconds for pruning elapsed cued stops/controls
     #getNowTime(fallbackLocation, isPush) {
         const parent = this.parent;
         // Live Transport: never prune ahead of speaker outputTime or context.currentTime
@@ -1076,26 +1176,84 @@ export default class Sequencer extends Stream {
         trackStops(this.#cued, this.#events, i0, i1, this.#identifier, nowTime);
     }
 
+    // Record latest future control end time per (target, param) (lazy)
+    #trackControls(i0, i1, nowTime) {
+        if (i0 >= i1) return;
+        if (!this.#cuedKeys) {
+            this.#cuedKeys  = [];
+            this.#cuedTimes = [];
+        }
+        trackControls(this.#cuedKeys, this.#cuedTimes, this.#events, i0, i1, nowTime);
+    }
+
+    // Convert beat-domain slots [i0, i1) to seconds and track future stops & controls
+    #commitBeats(i0, i1, nowTime) {
+        if (i0 >= i1) return;
+
+        if (this[0]) {
+            beatsToTimes(this.#events, i0, i1, this.parent);
+            this.#trackStops(i0, i1, nowTime);
+            this.#trackControls(i0, i1, nowTime);
+        }
+        else if (!(this.parent instanceof Sequencer)) {
+            // Unpiped root sequencer: release voice ids immediately to avoid leaks
+            trackStops(null, this.#events, i0, i1, this.#identifier, Infinity);
+        }
+    }
+
+    // Prune or cut cued future stops and (on seek/restart) future control automations
+    #flushPendingCued(cutTime, nowTime, holdControls) {
+        if (!this[0]) {
+            if (!(this.parent instanceof Sequencer)) {
+                if (this.#cued && this.#cued.size) pruneCued(this.#cued, this.#identifier, Infinity);
+                if (this.#cuedKeys) {
+                    this.#cuedKeys.length  = 0;
+                    this.#cuedTimes.length = 0;
+                }
+            }
+            return;
+        }
+
+        // Pull cued note stops to cutTime or prune elapsed ones
+        if (this.#cued && this.#cued.size) {
+            if (cutTime !== undefined) flushCued(this.#cued, this.#events, this.#identifier, cutTime, nowTime);
+            else pruneCued(this.#cued, this.#identifier, nowTime);
+        }
+
+        // Hold future control automations at cutTime (on seek/restart) or prune elapsed ones
+        if (this.#cuedKeys && this.#cuedKeys.length) {
+            if (holdControls && cutTime !== undefined) {
+                flushCuedControls(this.#cuedKeys, this.#cuedTimes, this.#events, cutTime, nowTime);
+            }
+            else {
+                pruneCuedControls(this.#cuedKeys, this.#cuedTimes, nowTime);
+            }
+        }
+    }
+
     // Immediately read and emit [location, frontier) when starting inside lookahead
     #backfill(location, frontier, chase) {
         const startIndex = this.#events.size;
+        const nowTime    = this[0] ? this.#getNowTime(location, false) : Infinity;
+        const cutTime    = this[0] ? this.parent.timeAtBeat(location) : undefined;
+
+        // Prune elapsed stops and hold any lingering future controls from a prior stopped run
+        if (this[0]) {
+            if (this.#cued && this.#cued.size) pruneCued(this.#cued, this.#identifier, nowTime);
+            if (this.#cuedKeys && this.#cuedKeys.length) {
+                flushCuedControls(this.#cuedKeys, this.#cuedTimes, this.#events, cutTime, nowTime);
+            }
+        }
+
+        const postIndex = this.#events.size;
         this.#readSlice(location, frontier, chase);
         this.#chasing      = false;
         this.#lastLocation = frontier;
         this.#frontier     = frontier;
 
-        // Convert newly written slice to seconds, track future stops, and emit
-        if (this[0]) {
-            const beatEnd = this.#events.size;
-            const nowTime = this.#getNowTime(location, false);
-            if (this.#cued && this.#cued.size) pruneCued(this.#cued, this.#identifier, nowTime);
-            beatsToTimes(this.#events, startIndex, beatEnd, this.parent);
-            this.#trackStops(startIndex, beatEnd, nowTime);
-            this.#emitRange(startIndex, beatEnd);
-        }
-        else {
-            trackStops(null, this.#events, startIndex, this.#events.size, this.#identifier, Infinity);
-        }
+        // Convert newly written slice to seconds, track future events, and emit combined batch
+        this.#commitBeats(postIndex, this.#events.size, nowTime);
+        if (this[0]) this.#emitRange(startIndex, this.#events.size);
     }
 
     #syncMeta() {
@@ -1144,12 +1302,17 @@ export default class Sequencer extends Stream {
         this.#version = events.version;
     }
 
-    // Flush all local `#stops` & children at parent `location`, optionally cancelling lookahead ramps
-    #flushCut(location, permanent, cancelRamps = false) {
-        // Detach lookahead ramp cache so future runs/loops re-schedule ramps cleanly
-        const ramps = this.#ramps;
-        this.#ramps = null;
-        if ((!this.#stops || !this.#stops.size) && !this.#children.size && !(cancelRamps && ramps)) return;
+    // Flush all local `#stops` & children at parent `location`, transformed into parent space
+    #flushCut(location, permanent) {
+        // Clear lookahead ramp dedup cache so future runs/loops re-schedule ramps cleanly
+        if (this.#ramps) {
+            this.#ramps.params.length = 0;
+            this.#ramps.events.length = 0;
+            this.#ramps.beats.length  = 0;
+            this.#ramps.values.length = 0;
+            this.#ramps.addrs.length  = 0;
+        }
+        if ((!this.#stops || !this.#stops.size) && !this.#children.size) return;
 
         this.#syncMeta();
         const rates     = this.#rates;
@@ -1157,20 +1320,12 @@ export default class Sequencer extends Stream {
         const localCut  = toBeat(this, rates, transform, location);
         const s0        = this.#events.size;
 
-        // Flush own stops, active children, and any lookahead ramps extending past localCut
+        // Flush own stops and active children in local beats
         if (this.#stops) flushStops(this.#stops, this.#events, localCut, true);
-        if (cancelRamps && ramps) {
-            for (const param in ramps) {
-                const entry = ramps[param];
-                if (entry && entry.beat > localCut) {
-                    this.#events.writeControl(localCut, this.target, packAddress(Number(param), CURVES.cancel), 0, 0);
-                }
-            }
-        }
         if (permanent) this.#stopChildren();
-        else this.#stopChildrenAt(localCut, cancelRamps);
+        else this.#stopChildrenAt(localCut);
 
-        // Transform newly written local-beat stops and cancellations into parent location space
+        // Transform newly written local-beat stops into parent location space
         const origin = originLocation(this, rates, transform);
         transformEvents(this.#events, s0, this.#events.size, rates, transform, origin);
     }
@@ -1213,8 +1368,8 @@ export default class Sequencer extends Stream {
 
             // Landing right on a ramp at b1: mark handled so normal loop skips the redundant ramp
             if (nextAtB1 && (nextCurve === CURVES.linear || nextCurve === CURVES.exponential)) {
-                if (!this.#ramps) this.#ramps = {};
-                this.#ramps[param] = { event: next, beat: next[0], value: next[3], addr: next[2] };
+                if (!this.#ramps) this.#ramps = { params: [], events: [], beats: [], values: [], addrs: [] };
+                setRamp(this.#ramps, param, next, next[2]);
             }
             // Continuing an in-flight target decay past b1: re-issue target from chased value
             else if (
@@ -1231,7 +1386,7 @@ export default class Sequencer extends Stream {
         }
     }
 
-    #readSlice(l1, l2, chase, stopLocation = this.stopLocation, cancelRamps = false) {
+    #readSlice(l1, l2, chase, stopLocation = this.stopLocation) {
         // Sync cached #rates, #sequenceEvents, and #controlEvents once for this slice
         this.#syncMeta();
 
@@ -1289,16 +1444,15 @@ export default class Sequencer extends Stream {
             }
 
             // Deduplicate ramps already scheduled early by a previous frame's lookahead
-            if (type === TYPES.control && this.#ramps) {
+            if (type === TYPES.control && this.#ramps && this.#ramps.params.length) {
                 const addr = ev[2];
                 if (addr >= 16 && addr < NOTE_ADDRESS) {
-                    const param = unpackParam(addr);
-                    const prev  = this.#ramps[param];
-                    if (prev) {
-                        this.#ramps[param] = undefined;
-                        if (isRampAddress(addr) && prev.event === ev && prev.beat === ev[0] && prev.value === ev[3] && prev.addr === addr) {
-                            continue;
-                        }
+                    const ramps = this.#ramps;
+                    const r     = ramps.params.indexOf(unpackParam(addr));
+                    if (r >= 0 && ramps.events[r]) {
+                        const matched = isRampAddress(addr) && matchesRamp(ramps, r, ev, addr);
+                        ramps.events[r] = null;
+                        if (matched) continue;
                     }
                 }
             }
@@ -1324,11 +1478,12 @@ export default class Sequencer extends Stream {
 
                 // Schedule only when this param's next control event is a linear or exponential ramp
                 if (isRampAddress(addr)) {
-                    if (!this.#ramps) this.#ramps = {};
-                    const prev = this.#ramps[param];
-                    if (!prev || prev.event !== ev || prev.beat !== ev[0] || prev.value !== ev[3] || prev.addr !== addr) {
+                    if (!this.#ramps) this.#ramps = { params: [], events: [], beats: [], values: [], addrs: [] };
+                    const ramps = this.#ramps;
+                    const r     = ramps.params.indexOf(param);
+                    if (r < 0 || !matchesRamp(ramps, r, ev, addr)) {
                         this.#events.writeControl(ev[0], this.target, addr, ev[3], ev[4] || 0);
-                        this.#ramps[param] = { event: ev, beat: ev[0], value: ev[3], addr };
+                        setRamp(ramps, param, ev, addr);
                     }
                 }
 
@@ -1397,10 +1552,9 @@ export default class Sequencer extends Stream {
             activeCount++;
 
             // Push cached local-beat frame into child via standard public .push()
-            frame.b1     = b1;
-            frame.b2     = b2;
-            frame.chase  = chase;
-            frame.cancel = cancelRamps;
+            frame.b1    = b1;
+            frame.b2    = b2;
+            frame.chase = chase;
             child.push(frame);
         }
 
@@ -1410,7 +1564,7 @@ export default class Sequencer extends Stream {
                 if (child.framestamp !== framecount) {
                     // Flush still-running child if its sequence event was deleted mid-playback
                     if (child.startLocation !== undefined) {
-                        this.#cutChild(child, b1, false);
+                        this.#cutChild(child, b1);
                     }
                     children.delete(ev);
                 }
@@ -1424,27 +1578,26 @@ export default class Sequencer extends Stream {
     }
 
     // Cut and flush a single running child at `localCut` via its public .stop()/.push()
-    #cutChild(child, localCut, cancelRamps = false) {
+    #cutChild(child, localCut) {
         const stopLoc = child.stopLocation;
         const cut     = stopLoc !== undefined && stopLoc < localCut ? stopLoc : localCut;
         const frame   = this.#frame;
 
         child.stop(cut);
-        frame.b1     = cut;
-        frame.b2     = cut;
-        frame.chase  = false;
-        frame.cancel = cancelRamps;
+        frame.b1    = cut;
+        frame.b2    = cut;
+        frame.chase = false;
         child.push(frame);
     }
 
     // Flush and stop all active children at `localCut` (for seek or scheduled stop)
-    #stopChildrenAt(localCut, cancelRamps = false) {
+    #stopChildrenAt(localCut) {
         const children = this.#children;
         if (!children.size) return;
 
         for (const child of children.values()) {
             if (child.startLocation !== undefined) {
-                this.#cutChild(child, localCut, cancelRamps);
+                this.#cutChild(child, localCut);
             }
         }
 

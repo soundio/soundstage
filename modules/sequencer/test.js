@@ -12,6 +12,7 @@ import { TYPES }    from 'sequence/modules/event/types.js';
 import { CURVES }       from 'sequence/modules/event/curves.js';
 import Transform        from 'sequence/modules/transform.js';
 import { timeAtBeatOfAutomation, beatAtTimeOfAutomation } from '../automation.js';
+import { polyfillCancelAndHold } from '../param/cancel-and-hold.js';
 import config         from '../config.js';
 import { timeAtDomTime, domTimeAtTime } from '../context.js';
 import DefaultInput   from '../object/default-input.js';
@@ -1084,7 +1085,7 @@ Deno.test('Sequencer immediate .stop() / .start() / .seek() inside lookahead flu
         frequency: {
             setValueAtTime(v, t)               { params.push(['set', v, t]); },
             exponentialRampToValueAtTime(v, t) { params.push(['exponential', v, t]); },
-            cancelScheduledValues(t)           { params.push(['cancel', 0, t]); }
+            cancelAndHoldAtTime(t)             { params.push(['hold', 0, t]); }
         },
         start(time, pitch, gain, offset) {
             started.push([time, pitch, offset || 0]);
@@ -1112,7 +1113,7 @@ Deno.test('Sequencer immediate .stop() / .start() / .seek() inside lookahead flu
     is(started[1][1], 64);
     is(started[1][2], 0);
 
-    // 3. Immediate .seek(2.2, 0) while running: flushes active stops and cancels the stale lookahead
+    // 3. Immediate .seek(2.2, 0) while running: flushes active stops and holds the stale future
     //    frequency ramp at 2.2 (t=1.1s) BEFORE scheduling new frequency.set and lookahead ramp!
     out.length    = 0;
     params.length = 0;
@@ -1121,12 +1122,12 @@ Deno.test('Sequencer immediate .stop() / .start() / .seek() inside lookahead flu
         ['stop',    1.1, 60,          3],
         ['stop',    1.1, 64,          4],
         ['start',   1.1, 60,          5],
-        ['control', 1.1, 'frequency', 'cancel'],
+        ['control', 1.1, 'frequency', 'hold'],
         ['control', 1.1, 'frequency', 'set'],
         ['control', 2.1, 'frequency', 'exponential']
     ]);
     equals(params.map(([c, v, t]) => [c, v, Math.round(t * 1000) / 1000]), [
-        ['cancel',      0,    1.1],
+        ['hold',        0,    1.1],
         ['set',         320,  1.1],
         ['exponential', 1800, 2.1]
     ]);
@@ -1482,7 +1483,7 @@ Deno.test('Sequencer chases flat, linear, exponential, target, and hold control 
     is(out3.find((e) => e.param === 'pan').value, 1);
 });
 
-Deno.test('Sequencer cancels only params with active lookahead ramps on seek (including nested children), never on stop', () => {
+Deno.test('Sequencer holds only params with future scheduled automation on seek (never on stop), including past-read ramps, sets, and targets', () => {
     const seq = Sequence.from({
         events: [
             [0, 'sequence', 1, 1, 8]
@@ -1517,22 +1518,154 @@ Deno.test('Sequencer cancels only params with active lookahead ramps on seek (in
     ]);
 
     // 2. Queued seek at beat 1.5 -> beat 4 inside frame [1, 2):
-    //    cancels ONLY frequency (NOT gain!), chases gain.set(0.75) & freq.set(380), and looks ahead to freq.exp(2200) at 3.5!
+    //    holds ONLY frequency (NOT gain!), chases gain.set(0.75) & freq.set(380), and looks ahead to freq.exp(2200) at 3.5!
     out.length = 0;
     sequencer.seek(1.5, 4);
     events.release();
     sequencer.push({ b1: 1, b2: 2 });
     equals(out.map((e) => [e.beat, e.param, e.curve, Math.round(e.value * 100) / 100]), [
-        [1.5, 'frequency', 'cancel',      0],
+        [1.5, 'frequency', 'hold',        0],
         [1.5, 'frequency', 'set',         380],
         [1.5, 'gain',      'set',         0.75],
         [3.5, 'frequency', 'exponential', 2200]
     ]);
 
-    // 3. Stop at beat 2.5 (while freq.exp(2200) at 3.5 is in flight): must NOT emit cancel!
+    // 3. Stop at beat 2.5 (while freq.exp(2200) at 3.5 is in flight): must NOT emit hold!
     out.length = 0;
     sequencer.stop(2.5);
     events.release();
     sequencer.push({ b1: 2, b2: 3 });
     is(out.length, 0);
+
+    // 4. Live lookahead case: frame already read past ramp's beat (clearing #ramps) AND read a future set & target
+    const ctx = { currentTime: 0.900 };
+    const liveTransport = {
+        context: ctx,
+        status:  'running',
+        frames:  { currentTime: 0 },
+        timeAtBeat:    (b) => b * 0.5,
+        beatAtTime:    (t) => t * 2,
+        timeAtDomTime: ()  => ctx.currentTime
+    };
+    const seq2 = Sequence.from({
+        events: [
+            [0,   'control', 'pan.set',               0.5],     // elapsed before cut -> must NOT hold
+            [0,   'control', 'frequency.set',         320],
+            [0.5, 'control', 'Q.target',              10, 0.5], // tail extends past cut (0.25 + 0.25*t60 = ~1.98s)
+            [2.0, 'control', 'frequency.exponential', 1800],    // beat 2.0 read inside [1.5, 2.5) (clears #ramps!)
+            [2.2, 'control', 'gain.set',              0.25]     // future set inside lookahead (t=1.1s > cut 0.9s)
+        ]
+    });
+    const seqLive = new Sequencer(liveTransport, ids, events, seq2, 1);
+    const out2    = collect(seqLive, events);
+
+    seqLive.start(0);
+    events.release();
+    seqLive.push({ b1: 0, b2: 1.5 });
+    liveTransport.frames.currentTime = 0.75;
+    events.release();
+    seqLive.push({ b1: 1.5, b2: 2.5 });
+    liveTransport.frames.currentTime = 1.25;
+
+    // Immediate seek at beat 1.8 (t=0.9s): frequency (t=1.0s), Q target (~1.98s), and gain (t=1.1s) ALL receive hold; pan does NOT!
+    out2.length = 0;
+    seqLive.seek(1.8, 0);
+    const holds = out2.filter((e) => e.curve === 'hold').map((e) => [Math.round(e.beat * 1000) / 1000, e.param]);
+    equals(holds, [
+        [0.9, 'Q'],
+        [0.9, 'frequency'],
+        [0.9, 'gain']
+    ]);
+    // Every hold is emitted BEFORE the post-cut sets at t=0.9s
+    const firstSetIdx = out2.findIndex((e) => e.curve === 'set');
+    const lastHoldIdx = out2.findLastIndex((e) => e.curve === 'hold');
+    is(lastHoldIdx < firstSetIdx, true);
+
+    // 5. Stop at 1.9 (t=0.95s) emits NO hold, then immediate cold start at 1.95 (t=0.975s) holds lingering future controls!
+    out2.length = 0;
+    seqLive.stop(1.9);
+    is(out2.filter((e) => e.curve === 'hold').length, 0);
+
+    out2.length = 0;
+    seqLive.start(1.95, 0);
+    const restartHolds = out2.filter((e) => e.curve === 'hold').map((e) => e.param);
+    is(restartHolds.includes('frequency'), true);
+    is(restartHolds.includes('Q'), true);
+});
+
+Deno.test('polyfillCancelAndHold() emulates W3C cancelAndHoldAtTime across linear, exponential, target, curve, and set', () => {
+    class MockAudioParam {
+        constructor(value = 0) {
+            this.value = value;
+            this.calls = [];
+        }
+        setValueAtTime(v, t)                { this.calls.push(['set', v, t]); return this; }
+        linearRampToValueAtTime(v, t)       { this.calls.push(['linear', v, t]); return this; }
+        exponentialRampToValueAtTime(v, t)  { this.calls.push(['exponential', v, t]); return this; }
+        setTargetAtTime(v, t, d)            { this.calls.push(['target', v, t, d]); return this; }
+        setValueCurveAtTime(vals, t, d)     { this.calls.push(['curve', Array.from(vals), t, d]); return this; }
+        cancelScheduledValues(t)            { this.calls.push(['cancel', t]); return this; }
+    }
+    polyfillCancelAndHold(MockAudioParam.prototype);
+
+    // 1. Mid-linear ramp (0 -> 10 over 0..2s, hold at 1s -> linearRamp(5, 1))
+    const p1 = new MockAudioParam(0);
+    p1.setValueAtTime(0, 0).linearRampToValueAtTime(10, 2);
+    p1.calls.length = 0;
+    is(p1.cancelAndHoldAtTime(1), p1);
+    equals(p1.calls, [
+        ['cancel', 1],
+        ['linear', 5, 1]
+    ]);
+
+    // 2. Mid-exponential ramp (100 -> 400 over 0..2s, hold at 1s -> exponentialRamp(200, 1))
+    const p2 = new MockAudioParam(100);
+    p2.setValueAtTime(100, 0).exponentialRampToValueAtTime(400, 2);
+    p2.calls.length = 0;
+    p2.cancelAndHoldAtTime(1);
+    is(p2.calls.length, 2);
+    equals(p2.calls[0], ['cancel', 1]);
+    is(p2.calls[1][0], 'exponential');
+    approx(p2.calls[1][1], 200, 1e-6);
+    is(p2.calls[1][2], 1);
+
+    // 3. Mid-setTargetAtTime (0 -> target 1 at t=1s, tau=0.5s, hold at 2s -> set(1 - e^-2, 2))
+    const p3 = new MockAudioParam(0);
+    p3.setValueAtTime(0, 0).setTargetAtTime(1, 1, 0.5);
+    p3.calls.length = 0;
+    p3.cancelAndHoldAtTime(2);
+    is(p3.calls.length, 2);
+    equals(p3.calls[0], ['cancel', 2]);
+    is(p3.calls[1][0], 'set');
+    approx(p3.calls[1][1], 1 - Math.exp(-2), 1e-6);
+    is(p3.calls[1][2], 2);
+
+    // 4. Mid-setValueCurveAtTime ([0, 10, 20] over 1..3s, hold at 1.5s -> set(5, 1.5))
+    const p4 = new MockAudioParam(0);
+    p4.setValueCurveAtTime(new Float32Array([0, 10, 20]), 1, 2);
+    p4.calls.length = 0;
+    p4.cancelAndHoldAtTime(1.5);
+    is(p4.calls.length, 2);
+    equals(p4.calls[0], ['cancel', 1.5]);
+    is(p4.calls[1][0], 'set');
+    approx(p4.calls[1][1], 5, 1e-6);
+    is(p4.calls[1][2], 1.5);
+
+    // 5. Explicit set right at cancelTime preserves that value; cancelScheduledValues clears shadow
+    const p5 = new MockAudioParam(0);
+    p5.setValueAtTime(42, 1).setValueAtTime(99, 2);
+    p5.calls.length = 0;
+    p5.cancelAndHoldAtTime(1);
+    equals(p5.calls, [
+        ['cancel', 1],
+        ['set', 42, 1]
+    ]);
+
+    p5.linearRampToValueAtTime(100, 3);
+    p5.cancelScheduledValues(2);
+    p5.calls.length = 0;
+    p5.cancelAndHoldAtTime(2.5);
+    equals(p5.calls, [
+        ['cancel', 2.5]
+    ]);
 });
