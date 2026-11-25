@@ -159,12 +159,13 @@
     <pre id="log"></pre>
 
     <script type="module">
-        import { floatToFrequency, toNoteName } from 'midi/note.js';
+        import { floatToFrequency } from 'midi/note.js';
         import Sequence     from 'sequence/modules/sequence.js';
         import { releaseAtTime60 } from './modules/param.js';
         import Transport    from './modules/transport.js';
         import Events         from './modules/events.js';
         import NoteIdentifier from './modules/events/note-identifier.js';
+        import Event        from './modules/events/event.js';
         import StartEvent   from './modules/events/start.js';
         import StopEvent    from './modules/events/stop.js';
         import ControlEvent from './modules/events/control.js';
@@ -199,8 +200,8 @@
             #filter;
             #output;
 
-            constructor(transport, events) {
-                super(transport, ['default'], [], null, events);
+            constructor(transport, data) {
+                super(transport, data, ['default'], []);
 
                 const ctx = transport.context;
                 this.#filter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 900, Q: 4 });
@@ -257,8 +258,8 @@
         class BellSynth extends StageObject {
             #output;
 
-            constructor(transport, events) {
-                super(transport, ['default'], [], null, events);
+            constructor(transport, data) {
+                super(transport, data, ['default'], []);
                 const ctx = transport.context;
                 this.#output = new GainNode(ctx, { gain: 0.3 });
                 this.#output.connect(ctx.destination);
@@ -312,8 +313,8 @@
         class DroneSynth extends StageObject {
             #output;
 
-            constructor(transport, events) {
-                super(transport, ['default'], [], null, events);
+            constructor(transport, data) {
+                super(transport, data, ['default'], []);
                 const ctx = transport.context;
                 this.#output = new GainNode(ctx, { gain: 0.14 });
                 this.#output.connect(ctx.destination);
@@ -430,13 +431,13 @@
             const ids  = new NoteIdentifier();
             events     = new Events();
 
-            const bass  = new BassSynth(transport, events);  bass.id  = 1;
-            const bell  = new BellSynth(transport, events);  bell.id  = 2;
-            const drone = new DroneSynth(transport, events); drone.id = 3;
+            const bass  = new BassSynth(transport);  bass.id  = 1;
+            const bell  = new BellSynth(transport);  bell.id  = 2;
+            const drone = new DroneSynth(transport); drone.id = 3;
             objects.push(bass, bell, drone);
 
             sequencer   = new Sequencer(transport, ids, events, sequence, 0);
-            distributor = new Distributor(events, objects);
+            distributor = new Distributor(objects);
 
             // 1. Release shared Events buffer at the start of each scheduling frame,
             //    and schedule an 8-beat loop seek just ahead of the loop boundary.
@@ -457,19 +458,19 @@
                 evCountEl.textContent = String(events.size);
             });
 
-            sequencer.each((index) => {
-                const ev = events.at(index);
+            sequencer.each((ev) => {
                 if (ev instanceof StopEvent) {
-                    log(`t=${ ev.beat.toFixed(3) }s  #${ ev.target }  stop     ${ toNoteName(ev.number).padEnd(4) }  id=${ ev.id }`);
+                    const id = ev.events.u8[Event.BYTES * ev.index + 23];
+                    log(`t=${ ev[0].toFixed(3) }s  #${ ev.target }  stop     ${ ev.pitch.padEnd(4) }  id=${ id }`);
                 }
                 else if (ev instanceof StartEvent) {
-                    log(`t=${ ev.beat.toFixed(3) }s  #${ ev.target }  start    ${ toNoteName(ev.number).padEnd(4) }  gain=${ ev.gain.toFixed(2) }  id=${ ev.id }`);
+                    const id = ev.events.u8[Event.BYTES * ev.index + 23];
+                    log(`t=${ ev[0].toFixed(3) }s  #${ ev.target }  start    ${ ev.pitch.padEnd(4) }  gain=${ ev[3].toFixed(2) }  id=${ id }`);
                 }
                 else if (ev instanceof ControlEvent) {
-                    const val = ev.curve === 'hold' || ev.curve === 'cancel' ? '' : ` = ${ ev.value.toFixed(2) }`;
-                    log(`t=${ ev.beat.toFixed(3) }s  #${ ev.target }  control  ${ ev.param }.${ ev.curve }${ val }`);
+                    const val = ev.curve === 'hold' || ev.curve === 'cancel' ? '' : ` = ${ ev[3].toFixed(2) }`;
+                    log(`t=${ ev[0].toFixed(3) }s  #${ ev.target }  control  ${ ev.address }${ val }`);
                 }
-                ev.release();
             });
 
             // Expose on window for console inspection
@@ -565,7 +566,7 @@
                 log('--- Destroyed Bell #2 (Distributor auto-invalidates cache) ---');
             }
             else {
-                const bell = new BellSynth(transport, events);
+                const bell = new BellSynth(transport);
                 bell.id    = 2;
                 objects.push(bell);
                 bellDestroyed = false;

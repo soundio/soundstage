@@ -8,7 +8,7 @@ const assign = Object.assign;
 const define = Object.defineProperties;
 
 /**
-RTCIn()
+RTCIn(transport, data)
 WebRTC receiver for Soundstage events
 **/
 
@@ -17,14 +17,14 @@ export default class RTCIn extends StageObject {
     #pendingCandidates = {};
     #activeConnection = null;
     
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         const inputs  = { size: 0 };
         const outputs = { size: 1 };
 
-        super(transport, inputs, outputs, settings);
+        super(transport, data, inputs, outputs);
         
         // Join signaling room
-        this.roomId = settings.roomId || 'soundstage-default';
+        this.roomId = data.roomId || 'soundstage-default';
         signaling.joinRoom(this.roomId);
         
         // Set up listeners for signaling events

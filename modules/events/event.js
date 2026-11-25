@@ -1,5 +1,5 @@
 
-import { TYPENAMES } from 'sequence/modules/event/types.js';
+import { TYPES, TYPENAMES } from 'sequence/modules/event/types.js';
 
 /**
 Event()
@@ -45,7 +45,6 @@ note-id  255       0-255        (Reserved for addressable notes)
 
 const BYTES   = 24;
 const BYTES16 = BYTES / 2;
-const BYTES32 = BYTES / 4;
 const BYTES64 = BYTES / 8;
 
 export const pool = Symbol('pool');
@@ -60,24 +59,34 @@ export default class Event {
     events = null;
     index  = -1;
 
-    get beat() {
+    /* Properties */
+
+    get [0]() {
         const { events, index } = this;
         return events.f64[BYTES64 * index];
     }
 
-    set beat(beat) {
+    set [0](number) {
         const { events, index } = this;
-        events.f64[BYTES64 * index] = beat;
+        events.f64[BYTES64 * index] = number;
+    }
+
+    get [1]() {
+        const { events, index } = this;
+        const addr = events.u16[BYTES16 * index + 5];
+        return addr < 16 ? addr : TYPES.control ;
+    }
+
+    get beat() {
+        return this[0];
+    }
+
+    set beat(number) {
+        this[0] = parseFloat(number);
     }
 
     get type() {
-        const address = this.address;
-        return address < 16 ? TYPENAMES[address] : 'control' ;
-    }
-
-    get address() {
-        const { events, index } = this;
-        return events.u16[BYTES16 * index + 5];
+        return TYPENAMES[this[1]];
     }
 
     get target() {
@@ -90,6 +99,26 @@ export default class Event {
         events.u16[BYTES16 * index + 4] = target;
     }
 
+    /* Transform */
+
+    displace(n) {
+        this[0] += parseFloat(n);
+        return this;
+    }
+
+    transpose() {
+        return this;
+    }
+
+    /* Manage */
+
+    copy() {
+        const { events, index } = this;
+        const i = events.copy(index);
+        // Return event object at new index
+        return Events.at(events, i);
+    }
+
     release() {
         if (!this.events) return this;
         const Constructor = this.constructor;
@@ -100,21 +129,26 @@ export default class Event {
         return this;
     }
 
+    /* Export */
+
     toJSON() {
-        const { events, index } = this;
-        return [
-            events.f64[BYTES64 * index],
-            events.u32[BYTES32 * index + 2],
-            events.f32[BYTES32 * index + 3],
-            events.f32[BYTES32 * index + 4],
-            events.f32[BYTES32 * index + 5]
-        ];
+        const array = [];
+        let n = -1;
+        while (this[++n] !== undefined) array.push(this[n]);
+        return array;
     }
 
     toString() {
-        const { events, index } = this;
-        return `${ events.f64[BYTES64 * index].toFixed(4) }`;
+        return `${ this[0].toFixed(4) }`;
     }
+
+    // Enable event views to be spread or iterated like sequence events
+    *[Symbol.iterator]() {
+        let i = -1;
+        while (this[++i] !== undefined) yield this[i];
+    }
+
+    /* Static */
 
     static release() {
         let event = this;

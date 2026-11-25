@@ -1,48 +1,55 @@
 /**
-Mix(transport, settings)
+Mix(transport, data)
 Creates a mix object with gain, pan, phase, and mute controls.
 **/
 
-import GraphObject from '../modules/graph-object.js';
+import StageObject from '../modules/stage-object.js';
+import AudioObject from '../modules/audio-object.js';
+import { connect } from '../modules/connect.js';
+import Meter       from '../nodes/meter.js';
 
+const define       = Object.defineProperties;
 const fadeDuration = 0.008;
 
-const graph = {
-    nodes: {
-        input:  { type: 'gain' },
-        gain:   { type: 'gain' },
-        output: { type: 'stereo-panner' },
-        meter:  { type: 'meter' }
-    },
-
-    connections: [
-        'input',  'gain',
-        'gain',   'output',
-        'output', 'meter'
-    ],
-
-    properties: {
-        /** .gain
-        AudioParam controlling gain. **/
-        gain: 'gain.gain',
-
-        /** .pan
-        AudioParam controlling stereo pan position. **/
-        pan:  'output.pan'
-    }
-};
-
-export default class Mix extends GraphObject {
+export default class Mix extends AudioObject {
+    #input;
+    #gain;
+    #output;
+    #meter;
     #value = 1;
-    #mute;
+    #mute  = false;
 
-    constructor(transport, settings = {}) {
-        // Initialize GraphObject with the graph
-        super(transport, graph, 1, 0, settings);
+    constructor(transport, data = {}) {
+        super(transport, undefined, 1, 0);
 
-        // Set initial phase/mute state if specified in settings
-        if (settings.phase) this.phase = settings.phase;
-        if (settings.mute)  this.mute  = settings.mute;
+        const { context } = transport;
+        const input  = this.#input  = new GainNode(context);
+        const gain   = this.#gain   = new GainNode(context);
+        const output = this.#output = new StereoPannerNode(context);
+        const meter  = this.#meter  = new Meter(context);
+
+        // Wire input -> gain -> stereo panner (output) -> meter
+        connect(input, gain, output, meter);
+
+        // Expose gain and pan AudioParams directly on this object
+        define(this, {
+            gain: { value: gain.gain,  enumerable: true },
+            pan:  { value: output.pan, enumerable: true }
+        });
+
+        // Apply initial data (gain, pan, phase, mute)
+        StageObject.assign(this, data);
+    }
+
+    /**
+    .get(name)
+    Exposes `'input'`, `'output'`, and `'meter'` nodes.
+    **/
+    get(name) {
+        if (name === 'input')  return this.#input;
+        if (name === 'output') return this.#output;
+        if (name === 'meter')  return this.#meter;
+        return undefined;
     }
 
     /**
@@ -56,8 +63,8 @@ export default class Mix extends GraphObject {
     set phase(boolean) {
         this.#value = boolean ? -1 : 1;
 
-        if (!this.mute) {
-            const param = this.get('input').gain;
+        if (!this.#mute) {
+            const param = this.#input.gain;
             const time  = this.transport.context.currentTime;
             param.setValueAtTime(-this.#value, time);
             param.linearRampToValueAtTime(this.#value, time + fadeDuration);
@@ -73,7 +80,7 @@ export default class Mix extends GraphObject {
     }
 
     set mute(boolean) {
-        const param = this.get('input').gain;
+        const param = this.#input.gain;
         const time  = this.transport.context.currentTime;
 
         if (boolean) {
@@ -87,6 +94,17 @@ export default class Mix extends GraphObject {
 
         this.#mute = !!boolean;
     }
+
+    destroy() {
+        super.destroy();
+        this.#input.disconnect();
+        this.#gain.disconnect();
+        this.#output.disconnect();
+        this.#meter.disconnect();
+        return this;
+    }
+
+    static preload = Meter.preload;
 
     static config = {
         pan:   { min: -1, max: 1, display: 'stereo-angle' },

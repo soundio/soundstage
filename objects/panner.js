@@ -1,14 +1,14 @@
 /**
-Panner(transport, settings)
+Panner(transport, data)
 Creates a 3D spatial panner node with configurable position and properties.
 **/
 
 import NodeObject from '../modules/node-object.js';
 
 export default class Panner extends NodeObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Create the PannerNode and pass it to NodeObject constructor
-        super(transport, new PannerNode(transport.context, settings));
+        super(transport, data, new PannerNode(transport.context, data));
     }
 
     static config = {

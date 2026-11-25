@@ -39,26 +39,103 @@ An AudioParam that modifies the frequency in cents.
 
 import Data from 'fn/data.js';
 import { floatToFrequency } from 'midi/note.js';
-import todB        from 'fn/to-db.js';
-import toGain      from 'fn/to-gain.js';
-import normalise   from 'fn/normalise.js';
-import Graph          from '../modules/graph.js';
+import normalise      from 'fn/normalise.js';
 import Playable       from '../modules/playable.js';
 import parseFrequency from '../modules/parse/parse-frequency.js';
 import parseNoteRange from '../modules/parse/parse-note-range.js';
 import parseGainRange from '../modules/parse/parse-gain-range.js';
 import requestBuffer  from '../modules/request-buffer.js';
 import requestData    from '../modules/request-data.js';
-import { dB24, dB30, dB60 } from '../modules/constants.js';
-//import { assignSettingz__ } from '../modules/assign-settings.js';
 import { attackAtTime, releaseAtTime60 } from '../modules/param.js';
-import { log, group, groupEnd } from '../modules/log.js';
+import { log }        from '../modules/log.js';
 
 
-const DEBUG  = window.DEBUG;
-const assign = Object.assign;
-const define = Object.defineProperties;
-const cache  = {};
+const DEBUG        = globalThis.DEBUG;
+const assign       = Object.assign;
+const define       = Object.defineProperties;
+
+// Duration in seconds of the anti-click -60dB exponential fade scheduled when
+// choking an active voice before it is stolen and reused.
+const FADEDURATION = 0.004;
+
+// Zero-gain guard band in seconds left between the end of a choke fade and the
+// replacement note's onset, so the old AudioBufferSourceNode stops inside
+// guaranteed silence (~12 samples either side at 48kHz) rather than racing
+// against the new note's gain setValueAtTime(). Keep FADEDURATION + CHOKESILENCE
+// <= Polyphonic's STEALGUARD so every stolen voice has room to fade cleanly.
+const CHOKESILENCE = 0.0005;
+
+// Per-context caches: resolvedSrc -> { name, regions }, and url -> AudioBuffer
+const mapCache    = new WeakMap();
+const bufferCache = new WeakMap();
+
+function getMapCache(context) {
+    let map = mapCache.get(context);
+    if (!map) {
+        map = new Map();
+        mapCache.set(context, map);
+    }
+    return map;
+}
+
+function getBufferCache(context) {
+    let map = bufferCache.get(context);
+    if (!map) {
+        map = new Map();
+        bufferCache.set(context, map);
+    }
+    return map;
+}
+
+function resolveUrl(src, base = globalThis.location && globalThis.location.href) {
+    // Support both absolute URLs and paths relative to the current document
+    return base ? new URL(src, base).href : new URL(src).href;
+}
+
+function regionUrl(region) {
+    // Prefer compressed low-bandwidth asset (srclow/urlloq) by default, falling back to original (src/url)
+    return region.srclow || region.urlloq || region.src || region.url;
+}
+
+function loadRegionBuffer(context, buffers, region) {
+    const primary  = regionUrl(region);
+    const fallback = region.src || region.url;
+
+    // Fetch preferred URL; fall back to high-quality original if compressed asset fails
+    return requestBuffer(context, primary)
+    .catch((err) => {
+        if (fallback && fallback !== primary) return requestBuffer(context, fallback);
+        throw err;
+    })
+    .then((buffer) => buffers.set(primary, buffer))
+    .catch((e) => {
+        throw new Error('Region src "' + primary + '" ' + e.message);
+    });
+}
+
+function parseRegions(regions, baseUrl) {
+    return Data.objectOf(regions).map((region) => {
+        const rawSrc = region.src || region.url;
+        const rawLow = region.srclow || region.urlloq;
+
+        // Clone region so cached requestData JSON is never mutated in place
+        const parsed = assign({
+            gain:    1,
+            attack:  0,
+            release: 0,
+            mute:    0
+        }, region, {
+            frequency: region.frequency !== undefined ? parseFrequency(region.frequency) : undefined,
+            noterange: region.noterange !== undefined ? parseNoteRange(region.noterange) : undefined,
+            gainrange: region.gainrange !== undefined ? parseGainRange(region.gainrange) : undefined
+        });
+
+        // Resolve relative region URLs against baseUrl when provided
+        if (rawSrc) parsed.src    = baseUrl ? new URL(rawSrc, baseUrl).href : rawSrc;
+        if (rawLow) parsed.srclow = baseUrl ? new URL(rawLow, baseUrl).href : rawLow;
+        return parsed;
+    });
+}
 
 const defaults = {
     //src: 'https://sos-ch-gva-2.exo.io/soundio-samples/Udu/samples.json',
@@ -73,17 +150,6 @@ const defaults = {
     //src: 'https://sos-ch-gva-2.exo.io/soundio-samples/VCSL/organ-renaissance-4foot.json'
     //src: 'https://sos-ch-gva-2.exo.io/soundio-samples/VCSL/organ-renaissance-8foot.json'
     //src: 'https://sos-ch-gva-2.exo.io/soundio-samples/VCSL/organ-renaissance-full.json'
-};
-
-const graph = {
-    nodes: {
-        detune: { type: 'constant', data: { offset: 0 }},
-        output: { type: 'gain',     data: { gain: 1 }}
-    },
-
-    properties: {
-        detune: { path: 'detune.offset', enumerable: false }
-    }
 };
 
 const properties = {
@@ -107,6 +173,8 @@ function rangeGain(range, value) {
 function createGainNode(context, outputNode, gainNode, region, time, note, gain) {
     const noteGain = rangeGain(region.noterange, note);
     const gainGain = rangeGain(region.gainrange, gain);
+    // Combine note velocity gain, region trim, and note/gain crossfade weights
+    const level    = gain * region.gain * noteGain * gainGain;
 
     // Create gainNode, it does not yet exist
     if (!gainNode) {
@@ -116,35 +184,44 @@ function createGainNode(context, outputNode, gainNode, region, time, note, gain)
 
     // Schedule attack
     if (region.attack) {
-        attackAtTime(gainNode.gain, noteGain * gainGain, region.attack, time);
+        attackAtTime(gainNode.gain, level, region.attack, time);
     }
     else {
-        gainNode.gain.setValueAtTime(noteGain * gainGain, time);
+        gainNode.gain.setValueAtTime(level, time);
     }
 
     return gainNode;
 }
 
-function createBufferNode(context, detuneNode, region, buffer, time, frequency) {
+function createBufferNode(context, detuneNode, region, buffer, time, frequency, offset = 0) {
+    const playbackRate = region.frequency ? frequency / region.frequency : 1;
+    const loop         = Boolean(region.loopStart || region.loopEnd);
+
+    // Combine explicit mid-note chase offset with any past-scheduled time delta
+    const elapsed = offset + (time < context.currentTime ? context.currentTime - time : 0);
+    if (elapsed > 0) {
+        const bufferOffset = elapsed * playbackRate;
+        // Skip starting when chase offset has already passed a one-shot buffer's end
+        if (!loop && bufferOffset >= buffer.duration) return null;
+    }
+
     const bufferNode = new AudioBufferSourceNode(context, {
         buffer,
         loopStart:    region.loopStart || 0,
         loopEnd:      region.loopEnd || 0,
-        loop:         region.loopStart || region.loopEnd,
-        playbackRate: region.frequency ? frequency / region.frequency : 1
+        loop,
+        playbackRate
     });
 
-    // AudioBufferSource nodes are automatically disconnected from the graph
-    // and garbage collected when done playing, it's ok to connect and forget
-    detuneNode.connect(bufferNode.detune);
+    // Connect audio-rate detune bus only when sample map is detuneable
+    if (detuneNode) detuneNode.connect(bufferNode.detune);
 
-    // If time is before currentTime offset sample playback into the past
-    if (time < context.currentTime) {
-        // TODO this offset needs to account for playbackRate!!! See
-        // https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start
-        bufferNode.start(time, context.currentTime - time);
+    // Schedule playback with playbackRate-adjusted offset when chasing mid-note
+    if (elapsed > 0) {
+        const startAt      = time < context.currentTime ? context.currentTime : time;
+        const bufferOffset = (elapsed * playbackRate) % buffer.duration;
+        bufferNode.start(startAt, bufferOffset);
     }
-    // Otherwise schedule playback in the future
     else {
         bufferNode.start(time);
     }
@@ -152,26 +229,56 @@ function createBufferNode(context, detuneNode, region, buffer, time, frequency) 
     return bufferNode;
 }
 
-export default class Sample extends Graph {
+export default class Sample extends Playable {
+    #detune;
+    #output;
     #regions;
     #sources;
     #src;
 
     tuning = 440;
 
-    constructor(context, settings = {}) {
-        if (!settings.src) {
-            throw new Error('SampleMap must be given settings.src')
-        }
+    constructor(context, data = {}) {
+        super(context);
 
-        super(context, graph);
-        // Mix in Playable
-        new Playable(context, this);
+        const detuneable = data.detuneable !== false;
 
-        define(this, properties);
-        this.#sources = { length: 0 };
+        // Passive mono detune bus (omitted when detuneable === false) and output gain
+        const detune = this.#detune = detuneable ?
+            new GainNode(context, { gain: 1, channelCount: 1 }) :
+            null ;
+        const output = this.#output = new GainNode(context, { gain: 1 });
 
-        Sample.reset(this, arguments);
+        define(this, {
+            promise: properties.promise,
+            detune:  { value: detune, enumerable: false }
+        });
+
+        this.detuneable = detuneable;
+        this.#sources   = { length: 0 };
+
+        if (data.tuning !== undefined) this.tuning = data.tuning;
+
+        // Load from src URL or inline regions array when provided
+        if (data.src)          this.src     = data.src;
+        else if (data.regions) this.regions = data.regions;
+    }
+
+    get numberOfInputs()  { return 0; }
+    get numberOfOutputs() { return 1; }
+
+    connect() {
+        return this.#output.connect.apply(this.#output, arguments);
+    }
+
+    disconnect() {
+        return this.#output.disconnect.apply(this.#output, arguments);
+    }
+
+    destroy() {
+        if (this.#detune) this.#detune.disconnect();
+        this.#output.disconnect();
+        return this;
     }
 
     get regions() {
@@ -180,33 +287,23 @@ export default class Sample extends Graph {
 
     set regions(regions) {
         const context = this.context;
+        const buffers = getBufferCache(context);
 
-        this.#src = undefined;
+        this.#src     = undefined;
+        this.#regions = parseRegions(regions);
 
-        // Copy regions so we can parse their properties to numbers
-        this.#regions = Data.objectOf(regions).map((region) => {
-            //console.log('XXXX', parseFrequency(region.frequency), parseNoteRange(region.noterange), parseGainRange(region.gainrange), region.url);
-            return assign({
-                gain:    1,
-                attack:  0,
-                release: 0,
-                mute:    0
-            }, region, {
-                frequency: parseFrequency(region.frequency),
-                noterange: region.noterange && parseNoteRange(region.noterange),
-                gainrange: region.gainrange && parseGainRange(region.gainrange)
-            });
-        });
+        // Synchronous fast path when all region buffers are already cached via preloadData()
+        const pending = this.#regions.filter((region) => !buffers.has(regionUrl(region)));
+        if (!pending.length) {
+            this.promise = null;
+            return;
+        }
 
-        this.promise  = Promise.all(this.#regions.map((region) =>
-            requestBuffer(context, region.src || region.url)
-            .then((buffer) => cache[region.src || region.url] = buffer)
-            .catch((e) => {
-                throw new Error('Region src "' + (region.src || region.url) + '" ' + e.message);
-            })
-        ));
-
-        this.promise.then(() => this.promise = null);
+        // Pre-fetch and decode any uncached buffers for inline regions
+        this.promise = Promise.all(pending.map((region) =>
+            loadRegionBuffer(context, buffers, region)
+        ))
+        .then(() => { this.promise = null; });
     }
 
     get src() {
@@ -216,57 +313,61 @@ export default class Sample extends Graph {
     set src(src) {
         this.#src     = src;
         this.#regions = undefined;
+        if (!src) {
+            this.promise = null;
+            return;
+        }
 
-        const url      = new URL(src);
-        const context  = this.context;
+        const context = this.context;
+        const url     = resolveUrl(src);
+        const cached  = getMapCache(context).get(url);
 
-        // Import JSON
-        // Todo: Expose a better way than this.promise
-        this.promise = requestData(src)
-        .then((data) => {
-            // Name of sample map
-            this.name = data.name;
+        // Synchronous fast path when already preloaded via Soundstage.load() / preloadData()
+        if (cached) {
+            this.name     = cached.name;
+            this.#regions = cached.regions;
+            this.promise  = null;
+            return;
+        }
 
-            // Set regions, but convert URLs to absolute urls first
-            this.regions = data.regions.map((region) => {
-                return assign(region, {
-                    src:    new URL(region.src    || region.url, src) + '',
-                    srclow: new URL(region.srclow || region.urlloq, src) + ''
-                });
-            });
-
-            return this.promise;
-        })
-        .catch((e) => {
-            throw new Error('Sample src "' + src + '" not found. ' + e.message);
+        // Async fallback when src is assigned without prior preload
+        this.promise = Sample.preloadData(context, { src })
+        .then((entry) => {
+            // Ignore stale loads if src was changed while in flight
+            if (this.#src !== src) return;
+            this.name     = entry.name;
+            this.#regions = entry.regions;
+            this.promise  = null;
         });
-
-        if (window.DEBUG) this.promise.then((buffer) => log('Samples', 'loaded', src));
     }
 
-    start(time, note = 69, gain = 1) {
+    start(time, note = 69, gain = 1, offset = 0) {
         if (gain === 0) return this;
 
-        // Wait for src and buffers to load
+        // Wait for src and buffers to load if not preloaded
         if (this.promise) {
-console.log('Sample loading, note promised', time, note, gain);
             this.promise.then(() => {
-                if (this.status === 'idle') this.start(time, note, gain);
+                if (this.status === 'idle') this.start(time, note, gain, offset);
             });
             return this;
         }
 
+        // Guard against starting before any regions are configured
+        if (!this.#regions) return this;
+
         // Update .startTime
-        Playable.prototype.start.call(this, time);
+        super.start(time);
         time = this.startTime;
 
         const context    = this.context;
         const frequency  = floatToFrequency(note, this.tuning);
-        const regions    = this.#regions;
+        const buffers    = getBufferCache(context);
         const sources    = this.#sources;
-        const detuneNode = this.get('detune');
-        const outputNode = this.get('output');
+        const detuneNode = this.#detune;
+        const outputNode = this.#output;
 
+        // Drop any stale bufferNode.detune fan-out connections from previous pooled notes
+        if (detuneNode) detuneNode.disconnect();
         sources.length = 0;
 
         let n = -1;
@@ -282,28 +383,30 @@ console.log('Sample loading, note promised', time, note, gain);
             if (gainRange && (gain <= gainRange[0] || gain > gainRange[gainRange.length - 1])) continue;
 
             // If a buffer is not cached we can't play it
-            buffer = cache[region.src || region.url];
+            buffer = buffers.get(regionUrl(region));
             if (!buffer) continue;
 
-            gainNode = createGainNode(context, outputNode, sources[sources.length], region, time, note, gain);
+            // Create and start buffer source (returns null if chase offset passed buffer end)
+            bufferNode = createBufferNode(context, detuneNode, region, buffer, time, frequency, offset);
+            if (!bufferNode) continue;
 
-            // Create buffer node from buffer and connect to node
-            bufferNode = createBufferNode(context, detuneNode, region, buffer, time, frequency);
+            gainNode = createGainNode(context, outputNode, sources[sources.length], region, time, note, gain);
             bufferNode.connect(gainNode);
 
             gainNode.region     = region;
             gainNode.bufferNode = bufferNode;
+            gainNode.stopTime   = undefined;
 
             sources[sources.length] = gainNode;
             ++sources.length;
         }
 
-        log('Sampler', 'playing', sources.length + ' regions');
+        if (DEBUG) log('Sampler', 'playing', sources.length + ' regions');
 
         return this;
     }
 
-    stop(time) {
+    stop(time = this.context.currentTime) {
         // Wait for src and buffers to load
         if (this.promise) {
             this.promise.then(() => {
@@ -312,14 +415,28 @@ console.log('Sample loading, note promised', time, note, gain);
             return this;
         }
 
-        // Update .stopTime
-        Playable.prototype.stop.call(this, time);
-        time = this.stopTime;
+        // Ignore stop if start() never scheduled playback (e.g. gain === 0 or no regions)
+        if (this.startTime === undefined) return this;
 
-        // Stop sources
         const sources = this.#sources;
-
         let n = sources.length;
+
+        // Stopped before scheduled startTime: cancel cued sources silently with no release tail
+        if (time <= this.startTime) {
+            while (n--) {
+                const gainNode = sources[n];
+                gainNode.gain.cancelScheduledValues(0);
+                gainNode.gain.setValueAtTime(0, 0);
+                gainNode.bufferNode.stop(0);
+            }
+            if (this.#detune) this.#detune.disconnect();
+            sources.length = 0;
+            super.stop(this.startTime);
+            return this;
+        }
+
+        // Release playing sources and track longest per-region release tail
+        let endTime = time;
         let gainNode, region, stopTime;
         while (n--) {
             gainNode = sources[n];
@@ -328,10 +445,76 @@ console.log('Sample loading, note promised', time, note, gain);
             gainNode.bufferNode.stop(stopTime);
             gainNode.stopTime = stopTime;
 
-            // Advance stopTime to include release tail
-            if (stopTime > this.stopTime) this.stopTime = stopTime;
+            // Advance endTime to include release tail
+            if (stopTime > endTime) endTime = stopTime;
         }
 
+        // Update .stopTime and StatusSignal once with full release tail end
+        super.stop(endTime);
+        return this;
+    }
+
+    /**
+    .choke(time)
+    Silences active or cued sources before `time` (using a short exponential
+    fade into a brief zero-gain guard band when room allows) so a voice can be
+    stolen without overlapping sources or boundary spikes. Returns `this`.
+    **/
+    choke(time = this.context.currentTime) {
+        if (this.startTime === undefined) return this;
+
+        const now     = this.context.currentTime;
+        const at      = time > now ? time : now;
+        const fadeEnd = at - CHOKESILENCE;
+
+        // Existing release already ends safely before choke guard band: leave stop intact
+        if (this.stopTime !== undefined && this.stopTime <= fadeEnd) return this;
+
+        const sources = this.#sources;
+        let n         = sources.length;
+
+        // Choked before scheduled startTime: cancel cued sources from startTime onward
+        if (at <= this.startTime) {
+            while (n--) {
+                const gainNode = sources[n];
+                gainNode.gain.cancelScheduledValues(this.startTime);
+                gainNode.gain.setValueAtTime(0, this.startTime);
+                gainNode.bufferNode.stop(0);
+                gainNode.stopTime = this.startTime;
+            }
+            if (this.#detune) this.#detune.disconnect();
+            sources.length = 0;
+            super.stop(this.startTime);
+            return this;
+        }
+
+        // Fade to 0 by `fadeEnd` and stop bufferNode inside the silent guard band before `at`
+        const fadeStart = fadeEnd - FADEDURATION;
+        const stopAt    = at - CHOKESILENCE * 0.5;
+        const canFade   = fadeStart > now && fadeStart > this.startTime;
+
+        while (n--) {
+            const gainNode = sources[n];
+            // Skip sources whose scheduled release already ends before the guard band
+            if (gainNode.stopTime !== undefined && gainNode.stopTime <= fadeEnd) continue;
+
+            if (canFade) {
+                // Smooth -60dB decay from current value (held or releasing), then exact 0 before stop
+                releaseAtTime60(gainNode.gain, FADEDURATION, fadeStart);
+                gainNode.gain.setValueAtTime(0, fadeEnd);
+                gainNode.bufferNode.stop(stopAt);
+                gainNode.stopTime = stopAt;
+            }
+            else {
+                const cutAt = fadeEnd > now ? fadeEnd : at;
+                gainNode.gain.cancelScheduledValues(cutAt);
+                gainNode.gain.setValueAtTime(0, cutAt);
+                gainNode.bufferNode.stop(cutAt);
+                gainNode.stopTime = cutAt;
+            }
+        }
+
+        super.stop(canFade ? stopAt : at);
         return this;
     }
 
@@ -342,23 +525,69 @@ console.log('Sample loading, note promised', time, note, gain);
         });
     }
 
-    static reset(node, [context, settings]) {
+    /**
+    Sample.preloadData(context, data)
+    Pre-fetches and decodes sample map JSON and audio buffers for `data.src`
+    (or `data.regions`) into per-context caches so pooled voices start synchronously.
+    **/
+    static preloadData(context, data) {
+        if (!data) return Promise.resolve();
+
+        // Preload URL-backed sample map JSON and all region buffers
+        if (data.src) {
+            const url     = resolveUrl(data.src);
+            const maps    = getMapCache(context);
+            const buffers = getBufferCache(context);
+
+            if (maps.has(url)) return Promise.resolve(maps.get(url));
+
+            return requestData(url)
+            .then((json) => {
+                const regions = parseRegions(json.regions, url);
+                return Promise.all(regions.map((region) =>
+                    loadRegionBuffer(context, buffers, region)
+                ))
+                .then(() => {
+                    const entry = { name: json.name, regions };
+                    maps.set(url, entry);
+                    if (DEBUG) log('Samples', 'loaded', url);
+                    return entry;
+                });
+            })
+            .catch((e) => {
+                throw new Error('Sample src "' + data.src + '" not found. ' + e.message);
+            });
+        }
+
+        // Preload inline regions array buffers
+        if (data.regions) {
+            const buffers = getBufferCache(context);
+            const regions = parseRegions(data.regions);
+            return Promise.all(regions.map((region) =>
+                loadRegionBuffer(context, buffers, region)
+            ))
+            .then(() => ({ name: data.name, regions }));
+        }
+
+        return Promise.resolve();
+    }
+
+    static reset(node, [context, data]) {
         Playable.reset(node);
-        //assignSettingz__(node, assign({}, defaults, args[1]));
-        //assign(node, defaults, settings);
-        node.src = settings.src || defaults.src;
+        // Only reload if src explicitly changed across pooled reuse
+        if (data && data.src && data.src !== node.src) node.src = data.src;
         return node;
     }
 
     static config = {
-        src:    { display: 'text' },
+        src:        { display: 'text' },
         //detune: AudioBufferSourceNode.config.detune,
-        tuning: { min: 220, max: 880, law: 'log' }
+        tuning:     { min: 220, max: 880, law: 'log' },
+        detuneable: { type: 'boolean', default: true }
     }
 }
 
 define(Sample.prototype, {
     src:     { enumerable: true },
-    regions: { enumerable: true },
-    status:  Object.getOwnPropertyDescriptor(Playable.prototype, 'status')
+    regions: { enumerable: true }
 });

@@ -1,14 +1,14 @@
 /**
-Filter(transport, settings)
+Filter(transport, data)
 Creates a biquad filter node with configurable filter type and parameters.
 **/
 
 import NodeObject from '../modules/node-object.js';
 
 export default class Filter extends NodeObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Create the BiquadFilterNode and pass it to NodeObject constructor
-        super(transport, new BiquadFilterNode(transport.context, settings));
+        super(transport, data, new BiquadFilterNode(transport.context, data));
     }
 
     static config = {

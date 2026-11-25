@@ -30,8 +30,9 @@ export default class StatusSignal extends TimedSignal {
         const stopTime  = this.object.stopTime;
         const time      = this.context.currentTime;
 
-        // Get the current value from the audio param
+        // Match Playable contract: cancelled (stopTime <= startTime) is immediately IDLE
         return startTime === undefined ? IDLE :
+            stopTime !== undefined && stopTime <= startTime ? IDLE :
             time < startTime ? CUED :
             stopTime === undefined ? PLAYING :
             time < stopTime ? PLAYING :

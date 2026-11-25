@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="author" content="@stephband" />
+    <meta name="description" content="Soundstage — Polyphonic + SampleMap Browser Test" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Soundstage — Polyphonic + SampleMap Test</title>
+
+    <script>
+        // Keep DEBUG false for accurate Sequencer/Audio performance measurements
+        window.DEBUG = false;
+    </script>
+
+    <script type="importmap">{
+        "imports": {
+            "bolt/":       "../bolt/",
+            "dom/":        "../dom/modules/",
+            "fn/":         "../fn/modules/",
+            "literal/":    "../literal/",
+            "midi/":       "../midi/modules/",
+            "sequence/":   "../sequence/",
+            "soundstage/": "./"
+        }
+    }</script>
+
+    <style>
+        :root {
+            color-scheme: dark;
+            font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+            background: #141619;
+            color: #e6e9ef;
+        }
+
+        body {
+            max-width: 58rem;
+            margin: 0 auto;
+            padding: 1.5rem;
+            line-height: 1.5;
+        }
+
+        h1 {
+            margin: 0 0 0.25rem;
+            font-size: 1.35rem;
+            font-weight: 600;
+        }
+
+        .subtitle {
+            margin: 0 0 1.25rem;
+            color: #8b949e;
+            font-size: 0.875rem;
+        }
+
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            align-items: center;
+            margin-bottom: 0.85rem;
+        }
+
+        button, select {
+            background: #232830;
+            color: #e6e9ef;
+            border: 1px solid #38404d;
+            border-radius: 0.35rem;
+            padding: 0.45rem 0.8rem;
+            font-size: 0.875rem;
+            cursor: pointer;
+        }
+
+        button:hover, select:hover { background: #2d3440; }
+        button.primary { background: #1f6feb; border-color: #388bfd; }
+        button.primary:hover { background: #388bfd; }
+
+        label.inline {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+            font-size: 0.875rem;
+            color: #c9d1d9;
+            padding: 0 0.35rem;
+        }
+
+        .keys {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.35rem;
+            margin-bottom: 1rem;
+        }
+
+        .keys button {
+            min-width: 3.1rem;
+            padding: 0.65rem 0.5rem;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.8rem;
+            user-select: none;
+            touch-action: none;
+        }
+
+        .keys button.sharp {
+            background: #171b21;
+            border-color: #2c3340;
+            color: #9aa4b2;
+        }
+
+        .keys button.active {
+            background: #1f6feb;
+            border-color: #58a6ff;
+            color: #fff;
+        }
+
+        .readout {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+            gap: 0.5rem;
+            margin-bottom: 1rem;
+        }
+
+        .stat {
+            background: #1b1f25;
+            border: 1px solid #2b313b;
+            border-radius: 0.35rem;
+            padding: 0.5rem 0.75rem;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.8rem;
+        }
+
+        .stat span {
+            display: block;
+            color: #8b949e;
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .stat strong.warn   { color: #d29922; }
+        .stat strong.danger { color: #f85149; }
+
+        pre#log {
+            background: #0d1014;
+            border: 1px solid #2b313b;
+            border-radius: 0.35rem;
+            padding: 0.75rem;
+            height: 20rem;
+            overflow-y: auto;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.78rem;
+            line-height: 1.45;
+            margin: 0;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Polyphonic + SampleMap Test</h1>
+    <p class="subtitle">
+        Soundstage.load() &rarr; Polyphonic (#1) &rarr; Monophonic voice pool &rarr; SampleMap &rarr; Stage #0
+    </p>
+
+    <div class="controls">
+        <label class="inline">
+            Sample Map:
+            <select id="preset">
+                <option value="kalimba">Kalimba Kenya (VCSL)</option>
+                <option value="piano">Piano Steinway B (VCSL)</option>
+                <option value="marimba">Marimba (VCSL)</option>
+                <option value="organ">Organ Renaissance 8' (VCSL)</option>
+                <option value="drums">Gretsch Kit (Drums)</option>
+                <option value="local">Local Synthetic WAV Map (offline)</option>
+                <option value="stress">Sequencer Stress (8-deep fractal + rates)</option>
+            </select>
+        </label>
+        <label class="inline">
+            Voice:
+            <select id="voice-mode">
+                <option value="sample">SampleMap only (lean)</option>
+                <option value="hybrid">Hybrid: SampleMap + Lowpass + Envelope</option>
+            </select>
+        </label>
+        <label class="inline">
+            Stress Load:
+            <select id="stress-load">
+                <option value="1">1× (8 leaves)</option>
+                <option value="2">2× (16 leaves)</option>
+                <option value="4">4× (32 leaves)</option>
+                <option value="8">8× (64 leaves)</option>
+                <option value="16">16× (128 leaves)</option>
+                <option value="32">32× (256 leaves)</option>
+                <option value="64">64× (512 leaves)</option>
+            </select>
+        </label>
+        <label class="inline" title="Module-level Polyphonic.maxVoices cap across all instruments">
+            Max Voices:
+            <select id="max-voices">
+                <option value="16">16</option>
+                <option value="24">24</option>
+                <option value="32">32</option>
+                <option value="48">48</option>
+                <option value="64" selected>64</option>
+                <option value="96">96</option>
+                <option value="128">128</option>
+                <option value="Infinity">&infin; (uncapped)</option>
+            </select>
+        </label>
+    </div>
+
+    <div class="controls">
+        <button type="button" id="load-play" class="primary">Load &amp; Play Sequence</button>
+        <button type="button" id="stop">Stop</button>
+        <button type="button" id="chord">Trigger Live Chord</button>
+        <button type="button" id="dump-json">Dump toJSON()</button>
+        <button type="button" id="clear-log">Clear log</button>
+    </div>
+
+    <div class="controls">
+        <label class="inline">
+            Tempo:
+            <input type="range" id="tempo" min="60" max="480" value="120" step="5" />
+            <output id="tempo-out">120 bpm</output>
+        </label>
+        <label class="inline">
+            Pitch Bend:
+            <input type="range" id="pitch" min="-12" max="12" value="0" step="0.1" />
+            <output id="pitch-out">0.0 st</output>
+        </label>
+        <label class="inline">
+            Velocity:
+            <input type="range" id="vel" min="0.05" max="1" value="0.7" step="0.05" />
+            <output id="vel-out">0.70</output>
+        </label>
+        <label class="inline">
+            <input type="checkbox" id="loop" checked />
+            Loop 8 beats
+        </label>
+        <label class="inline" title="Uncheck to skip detune buses and keep AudioBufferSourceNode on block-rate resampling">
+            <input type="checkbox" id="detuneable" checked />
+            Detuneable
+        </label>
+        <label class="inline" title="Bypass Web Audio voice creation to isolate pure Sequencer + Distributor CPU">
+            <input type="checkbox" id="mute-audio" />
+            Seq-only (mute audio)
+        </label>
+    </div>
+
+    <div class="keys" id="keys"></div>
+
+    <div class="readout">
+        <div class="stat"><span>Samples</span><strong id="st-load">not loaded</strong></div>
+        <div class="stat"><span>Stage</span><strong id="st-status">idle</strong></div>
+        <div class="stat"><span>Stage Beat</span><strong id="st-beat">0.00</strong></div>
+        <div class="stat"><span>Pitch (st)</span><strong id="st-pitch">0.0</strong></div>
+        <div class="stat"><span>Voices (active / pool)</span><strong id="st-voices">0 / 0</strong></div>
+        <div class="stat"><span>Seq ms (last / max)</span><strong id="st-seq">0.00 / 0.00</strong></div>
+        <div class="stat"><span>Audio ms (last / max)</span><strong id="st-audio">0.00 / 0.00</strong></div>
+        <div class="stat"><span>Events / Frame (eps)</span><strong id="st-ev">0 (0/s)</strong></div>
+        <div class="stat"><span>UI FPS / Max Stall</span><strong id="st-fps">60 / 0ms</strong></div>
+    </div>
+
+    <pre id="log"></pre>
+
+    <script type="module">
+        import * as nodes from './modules/nodes.js';
+        import Soundstage from './modules/soundstage.js';
+        import SampleMap  from './nodes/sample-map.js';
+        import Envelope   from './nodes/envelope.js';
+        import Polyphonic from './objects/polyphonic.js';
+        import { t60 }    from './modules/constants.js';
+
+        // Register only the nodes & objects needed for this test
+        nodes.register('sample',   SampleMap);
+        nodes.register('envelope', Envelope);
+        Soundstage.register(Polyphonic);
+
+
+        /* --- Tiny PCM WAV generator for offline/local SampleMap verification --- */
+
+        function makeWavBlobUrl(freq, duration = 1.2, sampleRate = 44100) {
+            const count  = Math.floor(sampleRate * duration);
+            const buffer = new ArrayBuffer(44 + count * 2);
+            const view   = new DataView(buffer);
+            const write  = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+
+            // RIFF/WAVE 16-bit mono header
+            write(0, 'RIFF'); view.setUint32(4, 36 + count * 2, true);
+            write(8, 'WAVE'); write(12, 'fmt ');
+            view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);  view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true); write(36, 'data');
+            view.setUint32(40, count * 2, true);
+
+            // Plucked harmonic tone decaying smoothly over duration
+            for (let i = 0; i < count; i++) {
+                const t   = i / sampleRate;
+                const env = Math.min(1, t / 0.004) * Math.exp(-3.5 * t);
+                const s   = (Math.sin(2 * Math.PI * freq * t) + 0.35 * Math.sin(4 * Math.PI * freq * t) + 0.15 * Math.sin(6 * Math.PI * freq * t)) * 0.45 * env;
+                view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 0x7fff, true);
+            }
+
+            return URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+        }
+
+        const localSampleData = {
+            name: 'Local Synthetic Plucked Map',
+            regions: [
+                { src: makeWavBlobUrl(261.63), frequency: 'C4', gain: 1, attack: 0, release: 0.25, noterange: [0, 64] },
+                { src: makeWavBlobUrl(392.00), frequency: 'G4', gain: 1, attack: 0, release: 0.25, noterange: [65, 71] },
+                { src: makeWavBlobUrl(523.25), frequency: 'C5', gain: 1, attack: 0, release: 0.25, noterange: [72, 127] }
+            ]
+        };
+
+        /* --- 8-level nested fractal stress sequence builder --- */
+
+        function buildStressSequence(load = 1) {
+            // Level 1 fans out `load` staggered/transposed copies of Level 2
+            const level1 = [
+                [0, 'rate', 'set',         1],
+                [2, 'rate', 'exponential', 1.25],
+                [6, 'rate', 'linear',      0.95],
+                [8, 'rate', 'set',         1]
+            ];
+            for (let k = 0; k < load; k++) {
+                level1.push([
+                    0, 'sequence', 2, 0, 8,
+                    'displace',  (k * 0.125) % 0.5,
+                    'transpose', ((k % 5) - 2) * 2,
+                    'gain',      Math.max(0.2, 0.75 - k * 0.03)
+                ]);
+            }
+
+            return {
+                // Root (depth 0) drives Level 1 with continuous rate automation
+                events: [
+                    [0, 'rate', 'set',         1],
+                    [4, 'rate', 'linear',      1.15],
+                    [8, 'rate', 'exponential', 1],
+                    [0, 'sequence', 1, 1, 8]
+                ],
+                // 8 nested sequence levels: 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 8
+                sequences: [
+                    { id: 1, events: level1 },
+                    {
+                        id: 2,
+                        events: [
+                            [0, 'rate', 'set',    1],
+                            [4, 'rate', 'linear', 1.15],
+                            [8, 'rate', 'set',    1],
+                            [0, 'sequence', 3, 0, 8],
+                            [0, 'sequence', 3, 0, 8, 'displace', 0.25, 'transpose', 7, 'gain', 0.75]
+                        ]
+                    },
+                    {
+                        id: 3,
+                        events: [
+                            [0, 'rate', 'set',         1.05],
+                            [3, 'rate', 'exponential', 0.9],
+                            [6, 'rate', 'linear',      1.15],
+                            [0, 'sequence', 4, 0, 4, 'rate', 2],
+                            [4, 'sequence', 4, 0, 4, 'rate', 2, 'transpose', 5]
+                        ]
+                    },
+                    {
+                        id: 4,
+                        events: [
+                            [0, 'rate', 'set',    1],
+                            [4, 'rate', 'linear', 1.2],
+                            [0, 'sequence', 5, 0, 8],
+                            [0, 'sequence', 5, 0, 8, 'displace', 0.5, 'transpose', -5, 'gain', 0.7]
+                        ]
+                    },
+                    {
+                        id: 5,
+                        events: [
+                            [0, 'rate', 'set',         1],
+                            [4, 'rate', 'exponential', 1.2],
+                            [0, 'sequence', 6, 0, 4, 'rate', 2],
+                            [4, 'sequence', 6, 0, 4, 'rate', 2, 'transpose', 3]
+                        ]
+                    },
+                    {
+                        id: 6,
+                        events: [
+                            [0, 'rate', 'set',    1],
+                            [2, 'rate', 'linear', 1.15],
+                            [6, 'rate', 'linear', 0.95],
+                            [0, 'sequence', 7, 0, 8, 'gain', 0.85],
+                            [0, 'sequence', 7, 0, 8, 'displace', 0.25, 'transpose', 12, 'gain', 0.55]
+                        ]
+                    },
+                    {
+                        id: 7,
+                        events: [
+                            [0, 'rate', 'set',         1],
+                            [4, 'rate', 'exponential', 1.2],
+                            [0, 'sequence', 8, 0, 4, 'rate', 2],
+                            [4, 'sequence', 8, 0, 4, 'rate', 2, 'transpose', -2]
+                        ]
+                    },
+                    {
+                        // Depth 8 leaf motif: 8 crisp notes + rate curve + control event
+                        id: 8,
+                        events: [
+                            [0, 'rate', 'set',    1],
+                            [4, 'rate', 'linear', 1.25],
+                            [0, 'control', 'modulation.set', 0.25],
+                            [4, 'control', 'modulation.linear', 0.75],
+                            [0, 'note', 'C4', 0.35, 0.35],
+                            [1, 'note', 'D4', 0.25, 0.35],
+                            [2, 'note', 'E4', 0.30, 0.35],
+                            [3, 'note', 'G4', 0.22, 0.35],
+                            [4, 'note', 'A4', 0.38, 0.35],
+                            [5, 'note', 'G4', 0.25, 0.35],
+                            [6, 'note', 'E4', 0.30, 0.35],
+                            [7, 'note', 'D4', 0.20, 0.35]
+                        ]
+                    }
+                ]
+            };
+        }
+
+        /* --- Sample map presets and musical test sequences --- */
+
+        const PRESETS = {
+            piano: {
+                name: 'Piano Steinway B',
+                src:  'https://sos-ch-gva-2.exo.io/soundio-samples/VCSL/piano-steinway-b.json',
+                keys: [
+                    ['C4', 60], ['C#4', 61], ['D4', 62], ['Eb4', 63], ['E4', 64], ['F4', 65],
+                    ['F#4', 66], ['G4', 67], ['Ab4', 68], ['A4', 69], ['Bb4', 70], ['B4', 71], ['C5', 72]
+                ],
+                chord: [60, 64, 67, 71],
+                events: [
+                    // Dynamic chord progression + melody with varying velocities
+                    [0,   'note', 'C3',  0.65, 3.8],
+                    [0,   'note', 'G3',  0.45, 3.8],
+                    [0,   'note', 'E4',  0.55, 1.8],
+                    [1,   'note', 'B4',  0.35, 0.9],
+                    [2,   'note', 'D4',  0.75, 1.8],
+                    [3,   'note', 'G4',  0.50, 0.9],
+                    [4,   'note', 'A2',  0.70, 3.8],
+                    [4,   'note', 'E3',  0.40, 3.8],
+                    [4,   'note', 'C4',  0.60, 1.8],
+                    [5,   'note', 'G4',  0.80, 0.9],
+                    [6,   'note', 'E4',  0.45, 1.8],
+                    [7,   'note', 'D4',  0.25, 0.9]
+                ]
+            },
+            marimba: {
+                name: 'Marimba',
+                src:  'https://sos-ch-gva-2.exo.io/soundio-samples/VCSL/marimba.json',
+                keys: [
+                    ['C4', 60], ['C#4', 61], ['D4', 62], ['Eb4', 63], ['E4', 64], ['F4', 65],
+                    ['F#4', 66], ['G4', 67], ['Ab4', 68], ['A4', 69], ['Bb4', 70], ['B4', 71], ['C5', 72]
+                ],
+                chord: [60, 63, 67, 70],
+                events: [
+                    [0,   'note', 'C4',  0.80, 0.5],
+                    [0.5, 'note', 'Eb4', 0.35, 0.5],
+                    [1,   'note', 'G4',  0.65, 0.5],
+                    [1.5, 'note', 'Bb4', 0.40, 0.5],
+                    [2,   'note', 'C5',  0.90, 0.75],
+                    [3,   'note', 'G4',  0.50, 0.5],
+                    [3.5, 'note', 'F4',  0.30, 0.5],
+                    [4,   'note', 'F4',  0.80, 0.5],
+                    [4.5, 'note', 'Ab4', 0.40, 0.5],
+                    [5,   'note', 'C5',  0.70, 0.5],
+                    [5.5, 'note', 'Eb5', 0.45, 0.5],
+                    [6,   'note', 'D5',  0.85, 0.75],
+                    [7,   'note', 'G4',  0.55, 0.75]
+                ]
+            },
+            kalimba: {
+                name: 'Kalimba Kenya',
+                src:  'https://sos-ch-gva-2.exo.io/soundio-samples/VCSL/kalimba-kenya.json',
+                keys: [
+                    ['C4', 60], ['D4', 62], ['E4', 64], ['F4', 65], ['G4', 67], ['A4', 69], ['B4', 71], ['C5', 72]
+                ],
+                chord: [60, 64, 67, 72],
+                events: [
+                    [0,   'note', 'C4', 0.8, 1.5],
+                    [0.5, 'note', 'G4', 0.4, 1.0],
+                    [1,   'note', 'E4', 0.6, 1.5],
+                    [1.5, 'note', 'A4', 0.5, 1.0],
+                    [2,   'note', 'D4', 0.7, 1.5],
+                    [3,   'note', 'G4', 0.45, 1.0],
+                    [4,   'note', 'E4', 0.8, 1.5],
+                    [5,   'note', 'B4', 0.5, 1.0],
+                    [6,   'note', 'A4', 0.65, 1.5],
+                    [7,   'note', 'G4', 0.35, 1.0]
+                ]
+            },
+            organ: {
+                name: 'Organ Renaissance 8\'',
+                src:  'https://sos-ch-gva-2.exo.io/soundio-samples/VCSL/organ-renaissance-8foot.json',
+                keys: [
+                    ['C4', 60], ['C#4', 61], ['D4', 62], ['Eb4', 63], ['E4', 64], ['F4', 65],
+                    ['F#4', 66], ['G4', 67], ['Ab4', 68], ['A4', 69], ['Bb4', 70], ['B4', 71], ['C5', 72]
+                ],
+                chord: [60, 64, 67],
+                events: [
+                    [0, 'note', 'C4', 0.5, 3.8],
+                    [0, 'note', 'E4', 0.5, 3.8],
+                    [0, 'note', 'G4', 0.5, 3.8],
+                    [4, 'note', 'D4', 0.5, 3.8],
+                    [4, 'note', 'F4', 0.5, 3.8],
+                    [4, 'note', 'A4', 0.5, 3.8]
+                ]
+            },
+            drums: {
+                name: 'Gretsch Kit',
+                src:  'https://sos-ch-gva-2.exo.io/soundio-samples/Gretsch-Kit/samples.json',
+                keys: [
+                    ['Kick (36)', 36], ['Snare (38)', 38], ['Rim (39)', 39], ['TomLo (41)', 41],
+                    ['HH Cl (42)', 42], ['HH Ft (44)', 44], ['TomHi (45)', 45], ['HH Op (46)', 46],
+                    ['Ride (54)', 54], ['Splash (56)', 56]
+                ],
+                chord: [36, 42, 54],
+                events: [
+                    // 2-bar drum beat testing velocity layers & simultaneous hits
+                    [0,   'note', 36, 0.90, 0.5], [0,   'note', 42, 0.70, 0.25],
+                    [0.5, 'note', 42, 0.25, 0.25],
+                    [1,   'note', 38, 0.85, 0.5], [1,   'note', 42, 0.65, 0.25],
+                    [1.5, 'note', 42, 0.30, 0.25], [1.75,'note', 38, 0.15, 0.2],
+                    [2,   'note', 36, 0.75, 0.5], [2,   'note', 42, 0.70, 0.25],
+                    [2.5, 'note', 36, 0.60, 0.5], [2.5, 'note', 42, 0.25, 0.25],
+                    [3,   'note', 38, 0.95, 0.5], [3,   'note', 46, 0.60, 0.75],
+                    [4,   'note', 36, 0.90, 0.5], [4,   'note', 54, 0.65, 1.5],
+                    [5,   'note', 38, 0.80, 0.5], [5.5, 'note', 54, 0.35, 1.0],
+                    [6,   'note', 36, 0.85, 0.5], [6.5, 'note', 45, 0.70, 0.5],
+                    [7,   'note', 38, 0.90, 0.5], [7.5, 'note', 41, 0.75, 0.5]
+                ]
+            },
+            local: {
+                name: 'Local Synthetic Plucked Map',
+                regions: localSampleData.regions,
+                keys: [
+                    ['C4', 60], ['C#4', 61], ['D4', 62], ['Eb4', 63], ['E4', 64], ['F4', 65],
+                    ['F#4', 66], ['G4', 67], ['Ab4', 68], ['A4', 69], ['Bb4', 70], ['B4', 71], ['C5', 72]
+                ],
+                chord: [60, 64, 67, 72],
+                events: [
+                    [0,   'note', 'C4',  0.80, 1.5],
+                    [0.5, 'note', 'E4',  0.40, 1.2],
+                    [1,   'note', 'G4',  0.65, 1.5],
+                    [1.5, 'note', 'B4',  0.35, 1.0],
+                    [2,   'note', 'C5',  0.90, 1.8],
+                    [4,   'note', 'A3',  0.75, 1.5],
+                    [4.5, 'note', 'E4',  0.45, 1.2],
+                    [5,   'note', 'G4',  0.70, 1.5],
+                    [6,   'note', 'D4',  0.55, 1.8]
+                ]
+            },
+            stress: {
+                name: 'Sequencer Stress (8-deep fractal + rates)',
+                regions: localSampleData.regions,
+                keys: [
+                    ['C4', 60], ['D4', 62], ['E4', 64], ['G4', 67], ['A4', 69], ['C5', 72], ['E5', 76], ['G5', 79]
+                ],
+                chord: [60, 64, 67, 74],
+                buildStageData: (load) => buildStressSequence(load)
+            }
+        };
+
+        function buildVoice(preset, mode) {
+            const detuneable = detuneCheck.checked;
+            const sampleData = preset.src ?
+                { src: preset.src, detuneable } :
+                { regions: preset.regions, detuneable } ;
+
+            // Hybrid voice adds a lowpass filter + ADSR envelope around SampleMap
+            if (mode === 'hybrid') {
+                const connections = [
+                    ['source',   'filter', 'gain', 'output'],
+                    ['envelope', 'gain.gain']
+                ];
+                if (detuneable) connections.push(['detune', 'source.detune']);
+
+                return {
+                    nodes: {
+                        source:   { type: 'sample', data: sampleData },
+                        filter:   { type: 'biquad-filter', data: { type: 'lowpass', frequency: 1800, Q: 3 } },
+                        envelope: { type: 'envelope', data: {
+                            attack:  [
+                                [0,     'target', Math.E / (Math.E - 1), 0.015],
+                                [0.015, 'set',    1]
+                            ],
+                            release: [
+                                [0, 'target', 0, 0.35 / t60]
+                            ]
+                        }},
+                        gain:     { type: 'gain', data: { gain: 0 } }
+                    },
+                    connections
+                };
+            }
+
+            // Lean sample-only voice: SampleMap directly -> output (+ optional detune bus)
+            const connections = [['source', 'output']];
+            if (detuneable) connections.push(['detune', 'source.detune']);
+
+            return {
+                nodes: {
+                    source: { type: 'sample', data: sampleData }
+                },
+                connections
+            };
+        }
+
+
+        /* --- DOM refs and logging --- */
+
+        const presetSel    = document.getElementById('preset');
+        const modeSel      = document.getElementById('voice-mode');
+        const stressSel    = document.getElementById('stress-load');
+        const maxVoicesSel = document.getElementById('max-voices');
+        const tempoInput   = document.getElementById('tempo');
+        const tempoOut     = document.getElementById('tempo-out');
+        const pitchInput   = document.getElementById('pitch');
+        const pitchOut     = document.getElementById('pitch-out');
+        const velInput     = document.getElementById('vel');
+        const velOut       = document.getElementById('vel-out');
+        const loopCheck    = document.getElementById('loop');
+        const detuneCheck  = document.getElementById('detuneable');
+        const muteCheck    = document.getElementById('mute-audio');
+        const keysEl       = document.getElementById('keys');
+        const logEl        = document.getElementById('log');
+        const stLoadEl     = document.getElementById('st-load');
+        const stStatusEl   = document.getElementById('st-status');
+        const stBeatEl     = document.getElementById('st-beat');
+        const stPitchEl    = document.getElementById('st-pitch');
+        const stVoicesEl   = document.getElementById('st-voices');
+        const stSeqEl      = document.getElementById('st-seq');
+        const stAudioEl    = document.getElementById('st-audio');
+        const stEvEl       = document.getElementById('st-ev');
+        const stFpsEl      = document.getElementById('st-fps');
+
+        // Keep Max Voices dropdown synced with module-level Polyphonic.maxVoices default
+        maxVoicesSel.value = String(Polyphonic.maxVoices);
+
+        const logLines = [];
+        function log(line) {
+            logLines.push(line);
+            if (logLines.length > 200) logLines.shift();
+            logEl.textContent = logLines.join('\n');
+            logEl.scrollTop   = logEl.scrollHeight;
+        }
+
+        // Surface any uncaught errors or promise rejections directly in #log
+        window.addEventListener('error', (e) => log(`UNCAUGHT ERROR: ${ e.message }`));
+        window.addEventListener('unhandledrejection', (e) => log(`UNHANDLED REJECTION: ${ e.reason && e.reason.stack || e.reason }`));
+
+
+        /* --- Stage lifecycle --- */
+
+        let context     = null;
+        let stage       = null;
+        let poly        = null;
+        let nextLoopLoc = 8;
+
+        // Rolling Sequencer / Audio / UI performance counters
+        const perf = {
+            seqLast:   0,
+            seqMax:    0,
+            audioLast: 0,
+            audioMax:  0,
+            audioAcc:  0,
+            evLast:    0,
+            evCount:   0,
+            eps:       0,
+            fps:       60,
+            maxStall:  0,
+            frameLogN: 0
+        };
+
+        function resetPerf() {
+            perf.seqLast   = 0;
+            perf.seqMax    = 0;
+            perf.audioLast = 0;
+            perf.audioMax  = 0;
+            perf.audioAcc  = 0;
+            perf.evLast    = 0;
+            perf.evCount   = 0;
+            perf.eps       = 0;
+            perf.maxStall  = 0;
+            perf.frameLogN = 0;
+        }
+
+        function setBudgetClass(el, ms) {
+            el.className = ms >= 16 ? 'danger' : ms >= 8 ? 'warn' : '';
+        }
+
+        // No-op voice handle used when "Seq-only (mute audio)" is enabled
+        const noopVoice = { stop() {} };
+
+        async function loadStage(presetKey = presetSel.value, mode = modeSel.value) {
+            const preset = PRESETS[presetKey];
+            const load   = Number(stressSel.value) || 1;
+
+            // Tear down any previous stage before creating the next one
+            if (stage) {
+                stage.destroy();
+                stage = null;
+                poly  = null;
+            }
+
+            resetPerf();
+
+            if (!context) {
+                console.log('CREATING OUR OWN CONTEXT');
+                context = new AudioContext(/*{ latencyHint: 'playback' }*/);
+            }
+            if (context.state === 'suspended') await context.resume();
+
+            stLoadEl.textContent = 'loading...';
+            const label = presetKey === 'stress' ? `${ preset.name } [${ load }× / ${ load * 8 } leaves]` : preset.name;
+            log(`--- Soundstage.load(): "${ label }" (${ mode }) ---`);
+            const t0 = performance.now();
+
+            // Build stage sequence payload (custom multi-level tree or single sequence)
+            const seqData = preset.buildStageData ?
+                preset.buildStageData(load) :
+                {
+                    events:    [[0, 'sequence', 1, 1, 8]],
+                    sequences: [{ id: 1, events: preset.events }]
+                } ;
+
+            stage = await Soundstage.load({
+                name: 'Polyphonic SampleMap Test',
+                gain: 0.1,
+                objects: [
+                    { id: 1, type: 'polyphonic', output: 0.9, voice: buildVoice(preset, mode) }
+                ],
+                connections: [
+                    1, 0, 0, 0
+                ],
+                events:    seqData.events,
+                sequences: seqData.sequences
+            }, context);
+
+            poly = stage.getObject(1);
+            nextLoopLoc = 8;
+
+            // Apply current tempo and pitch slider values
+            stage.transport.tempo = Number(tempoInput.value);
+            poly.pitch.setValueAtTime(Number(pitchInput.value), context.currentTime);
+
+            // Instrument poly.start / voice.stop to separate Web Audio cost from pure Sequencer cost
+            const origPolyStart = poly.start.bind(poly);
+            poly.start = (time, note, gain, offset) => {
+                if (muteCheck.checked) return noopVoice;
+                const a0    = performance.now();
+                const voice = origPolyStart(time, note, gain, offset);
+                perf.audioAcc += performance.now() - a0;
+
+                // Measure voice.stop() cost too without double-wrapping pooled voices
+                if (voice && !voice._perfWrapped) {
+                    const origStop = voice.stop.bind(voice);
+                    voice.stop = (stopTime) => {
+                        const s0  = performance.now();
+                        const res = origStop(stopTime);
+                        perf.audioAcc += performance.now() - s0;
+                        return res;
+                    };
+                    voice._perfWrapped = true;
+                }
+                return voice;
+            };
+
+            // Instrument root Sequencer push() and event count per 200ms frame
+            const seq = stage.output(0);
+            seq.each(() => { perf.evCount++; });
+
+            const origPush = seq.push.bind(seq);
+            seq.push = (frame) => {
+                perf.evCount  = 0;
+                perf.audioAcc = 0;
+
+                const f0 = performance.now();
+                origPush(frame);
+                const totalMs = performance.now() - f0;
+
+                const audioMs = perf.audioAcc;
+                const seqMs   = Math.max(0, totalMs - audioMs);
+                const durS    = Math.max(0.001, frame.t2 - frame.t1);
+
+                perf.seqLast   = seqMs;
+                perf.audioLast = audioMs;
+                perf.evLast    = perf.evCount;
+                perf.eps       = Math.round(perf.evCount / durS);
+                if (seqMs   > perf.seqMax)   perf.seqMax   = seqMs;
+                if (audioMs > perf.audioMax) perf.audioMax = audioMs;
+
+                // Periodically log frame telemetry during stress preset
+                if (presetKey === 'stress' && perf.evCount > 0 && (++perf.frameLogN % 10 === 1 || totalMs >= 16)) {
+                    log(`  [Perf] seq=${ seqMs.toFixed(2) }ms audio=${ audioMs.toFixed(2) }ms total=${ totalMs.toFixed(2) }ms events=${ perf.evCount } (${ perf.eps }/s)`);
+                }
+            };
+
+            // Schedule 8-beat loop seek cleanly inside transport frames
+            stage.transport.frames.each((frame) => {
+                if (loopCheck.checked && stage && stage.status !== 'idle' && frame.b2 >= nextLoopLoc) {
+                    const loopTime = stage.transport.timeAtBeat(nextLoopLoc);
+                    stage.seek(loopTime, 0);
+                    nextLoopLoc += 8;
+                    log(`  [Loop] seek -> beat 0 at t=${ loopTime.toFixed(3) }s`);
+                }
+            });
+
+            const ms = (performance.now() - t0).toFixed(0);
+            stLoadEl.textContent = `ready (${ ms }ms)`;
+            log(`Loaded "${ label }" in ${ ms }ms — ready to play on beat 0.`);
+            return stage;
+        }
+
+        function renderKeys(presetKey) {
+            const preset = PRESETS[presetKey];
+            keysEl.innerHTML = '';
+
+            for (const [label, note] of preset.keys) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.textContent = label;
+                if (label.includes('#') || label.includes('b')) btn.classList.add('sharp');
+
+                let voice = null;
+
+                btn.addEventListener('pointerdown', async (e) => {
+                    e.preventDefault();
+                    if (!poly) await loadStage();
+                    if (context.state === 'suspended') await context.resume();
+                    const gain = Number(velInput.value);
+                    voice = poly.start(context.currentTime, note, gain);
+                    btn.classList.add('active');
+                    log(`  [Key] start ${ label } (note=${ note }, gain=${ gain.toFixed(2) })`);
+                });
+
+                const release = () => {
+                    if (!voice) return;
+                    const v = voice;
+                    voice = null;
+                    btn.classList.remove('active');
+                    v.stop(context.currentTime);
+                    log(`  [Key] stop  ${ label } (stopTime=${ v.stopTime.toFixed(3) }s)`);
+                };
+
+                btn.addEventListener('pointerup', release);
+                btn.addEventListener('pointercancel', release);
+                btn.addEventListener('pointerleave', release);
+                keysEl.appendChild(btn);
+            }
+        }
+
+        renderKeys(presetSel.value);
+
+
+        /* --- UI handlers --- */
+
+        document.getElementById('load-play').addEventListener('click', async () => {
+            try {
+                if (!stage) await loadStage();
+                if (context.state === 'suspended') await context.resume();
+
+                if (stage.status === 'idle') {
+                    resetPerf();
+                    const t = context.currentTime + 0.02;
+                    stage.start(t, 0);
+                    nextLoopLoc = stage.transport.beatAtTime(t) + 8;
+                    log(`--- stage.start(${ t.toFixed(3) }s, beat=0) ---`);
+                }
+            }
+            catch (err) {
+                stLoadEl.textContent = 'ERROR';
+                log(`ERROR: ${ err.message }`);
+                console.error(err);
+            }
+        });
+
+        document.getElementById('stop').addEventListener('click', (e) => {
+            if (!stage || stage.status === 'idle') return;
+            stage.stop(stage.timeAtDomTime(e.timeStamp));
+            log(`--- stage.stop(${ context.currentTime.toFixed(3) }s) ---`);
+        });
+
+        document.getElementById('chord').addEventListener('click', async () => {
+            try {
+                if (!poly) await loadStage();
+                if (context.state === 'suspended') await context.resume();
+                const preset = PRESETS[presetSel.value];
+                const gain   = Number(velInput.value);
+                const t      = context.currentTime + 0.01;
+                const voices = preset.chord.map((n) => poly.start(t, n, gain));
+                voices.forEach((v) => { if (v) v.stop(t + 1.5); });
+                log(`--- Live chord [${ preset.chord.join(', ') }] gain=${ gain.toFixed(2) } dur=1.5s ---`);
+            }
+            catch (err) {
+                log(`ERROR: ${ err.message }`);
+                console.error(err);
+            }
+        });
+
+        presetSel.addEventListener('change', async () => {
+            renderKeys(presetSel.value);
+            if (stage) {
+                try { await loadStage(presetSel.value, modeSel.value); }
+                catch (err) { log(`ERROR: ${ err.message }`); console.error(err); }
+            }
+        });
+
+        stressSel.addEventListener('change', async () => {
+            // Switch to stress preset automatically and reload when Stress Load changes
+            if (presetSel.value !== 'stress') {
+                presetSel.value = 'stress';
+                renderKeys('stress');
+            }
+            const wasRunning = stage && stage.status !== 'idle';
+            try {
+                await loadStage('stress', modeSel.value);
+                if (wasRunning) {
+                    const t = context.currentTime + 0.02;
+                    stage.start(t, 0);
+                    nextLoopLoc = stage.transport.beatAtTime(t) + 8;
+                }
+            }
+            catch (err) { log(`ERROR: ${ err.message }`); console.error(err); }
+        });
+
+        maxVoicesSel.addEventListener('change', () => {
+            const cap = Number(maxVoicesSel.value);
+            Polyphonic.maxVoices = cap;
+            resetPerf();
+            log(`--- Polyphonic.maxVoices = ${ Number.isFinite(cap) ? cap : 'Infinity' } ---`);
+        });
+
+        tempoInput.addEventListener('input', () => {
+            const bpm = Number(tempoInput.value);
+            tempoOut.textContent = `${ bpm } bpm`;
+            if (stage) stage.transport.tempo = bpm;
+        });
+
+        detuneCheck.addEventListener('change', async () => {
+            if (!poly) return;
+            // Live-swap poly.voice to A/B detuneable true vs false on the running stage
+            const preset = PRESETS[presetSel.value];
+            resetPerf();
+            poly.voice = buildVoice(preset, modeSel.value);
+            await poly.ready;
+            log(`--- Swapped poly.voice detuneable=${ detuneCheck.checked } live ---`);
+        });
+
+        muteCheck.addEventListener('change', () => {
+            resetPerf();
+            log(`--- Audio ${ muteCheck.checked ? 'muted (Sequencer-only mode)' : 'enabled' } ---`);
+        });
+
+        modeSel.addEventListener('change', async () => {
+            if (!poly) return;
+            // Live-swap poly.voice on the existing stage (tests EOL voice retirement + preloadData!)
+            const preset = PRESETS[presetSel.value];
+            stLoadEl.textContent = 'switching...';
+            poly.voice = buildVoice(preset, modeSel.value);
+            await poly.ready;
+            stLoadEl.textContent = `ready (${ modeSel.value })`;
+            log(`--- Swapped poly.voice -> "${ modeSel.value }" live ---`);
+        });
+
+        pitchInput.addEventListener('input', () => {
+            const st = Number(pitchInput.value);
+            pitchOut.textContent = `${ st.toFixed(1) } st`;
+            stPitchEl.textContent = st.toFixed(1);
+            if (poly && context) {
+                poly.pitch.setTargetAtTime(st, context.currentTime, 0.015);
+            }
+        });
+
+        velInput.addEventListener('input', () => {
+            velOut.textContent = Number(velInput.value).toFixed(2);
+        });
+
+        document.getElementById('dump-json').addEventListener('click', async () => {
+            try {
+                if (!stage) await loadStage();
+                log('--- JSON.stringify(stage, null, 2) ---');
+                log(JSON.stringify(stage, null, 2));
+            }
+            catch (err) {
+                log(`ERROR: ${ err.message }`);
+                console.error(err);
+            }
+        });
+
+        document.getElementById('clear-log').addEventListener('click', () => {
+            logLines.length = 0;
+            logEl.textContent = '';
+        });
+
+        // Periodic UI readout refresh + main-thread FPS / stall monitor
+        let lastRaf = performance.now();
+        let fpsFrames = 0;
+        let fpsWindowStart = lastRaf;
+
+        function tick(now) {
+            const dt = now - lastRaf;
+            lastRaf = now;
+            fpsFrames++;
+
+            // Track worst main-thread stall while playing
+            if (stage && stage.status !== 'idle' && dt > perf.maxStall) {
+                perf.maxStall = dt;
+            }
+
+            if (now - fpsWindowStart >= 500) {
+                perf.fps = Math.round((fpsFrames * 1000) / (now - fpsWindowStart));
+                fpsFrames = 0;
+                fpsWindowStart = now;
+            }
+
+            if (stage) {
+                stStatusEl.textContent = stage.status;
+                stBeatEl.textContent   = stage.beat.toFixed(2);
+            }
+
+            if (poly) {
+                stVoicesEl.textContent = `${ poly.activeCount } / ${ poly.poolSize }`;
+            }
+
+            stSeqEl.textContent   = `${ perf.seqLast.toFixed(2) } / ${ perf.seqMax.toFixed(2) }`;
+            stAudioEl.textContent = `${ perf.audioLast.toFixed(2) } / ${ perf.audioMax.toFixed(2) }`;
+            stEvEl.textContent    = `${ perf.evLast } (${ perf.eps }/s)`;
+            stFpsEl.textContent   = `${ perf.fps } / ${ Math.round(perf.maxStall) }ms`;
+
+            setBudgetClass(stSeqEl,   perf.seqMax);
+            setBudgetClass(stAudioEl, perf.audioMax);
+            setBudgetClass(stFpsEl,   perf.maxStall >= 50 ? 20 : perf.maxStall >= 25 ? 10 : 0);
+
+            requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+    </script>
+</body>
+</html>

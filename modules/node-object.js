@@ -1,5 +1,5 @@
 /**
-NodeObject(transport, node)
+NodeObject(transport, data, node, inputs = 1, outputs = 0)
 A wrapper for a single AudioNode that implements the AudioObject interface.
 **/
 
@@ -10,15 +10,15 @@ import { isAudioParam } from './param.js';
 const define = Object.defineProperties;
 
 export default class NodeObject extends AudioObject {
-    constructor(transport, node, inputs = 1, outputs = 0) {
-        // AudioObject constructor with inputs and outputs
-        super(transport, inputs, outputs);
+    constructor(transport, data, node, inputs = 1, outputs = 0) {
+        // Initialise AudioObject without assigning data yet (applied via node)
+        super(transport, undefined, inputs, outputs);
 
-        // Define .node
+        // Define .node from type string or existing AudioNode
         define(this, {
             node: {
                 value: typeof node === 'string' ?
-                    create(transport.context, 'tick') :
+                    create(transport.context, node, data) :
                     node,
                 // Writable here simply to support Data proxies. Yes, meh.
                 writable: true
@@ -38,7 +38,7 @@ export default class NodeObject extends AudioObject {
     /**
     .get(name)
     Gets node from the object. For NodeObject, both 'input' and 'output'
-    return the wrapped node to maintain a consistent interface with GraphObject,
+    return the wrapped node to maintain a consistent AudioObject interface,
     but only if the node actually has inputs/outputs as appropriate.
     **/
     get(name) {

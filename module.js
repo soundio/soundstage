@@ -1,6 +1,6 @@
 
 import * as nodes     from './modules/nodes.js';
-import Soundstage     from './modules/stage.js';
+import Soundstage     from './modules/soundstage.js';
 
 import Envelope       from './nodes/envelope.js';
 import Enveloper      from './nodes/enveloper.js';
@@ -39,7 +39,6 @@ nodes.register('dattoro-reverb',  DattoroReverbNode);
 
 import NodeObject      from './modules/node-object.js';
 import AudioIn         from './objects/audio-in.js';
-import AudioOut        from './objects/audio-out.js';
 import Merger          from './objects/merger.js';
 import Splitter        from './objects/splitter.js';
 import Compressor      from './objects/compressor.js';
@@ -62,7 +61,6 @@ import ParallelEQ      from './objects/parallel-eq.js';
 import Polyphonic      from './objects/polyphonic.js';
 import SaturatorObject from './objects/saturator.js';
 import StereoPanner    from './objects/stereo-panner.js';
-import Sequencer       from './objects/sequencer.js';
 import TapeSaturatorObject from './objects/tape-saturator.js';
 import Transformer     from './objects/transformer.js';
 import WaveShaper      from './objects/wave-shaper.js';
@@ -72,7 +70,6 @@ const define = Object.defineProperties;
 
 Soundstage.register(
     AudioIn,
-    AudioOut,
     Compressor,
     DattoroReverb,
     Delay,
@@ -95,7 +92,6 @@ Soundstage.register(
     SaturatorObject,
     Splitter,
     StereoPanner,
-    Sequencer,
     TapeSaturatorObject,
     Transformer,
     WaveShaper

@@ -1,6 +1,6 @@
 // Import base modules
 import Privates from 'fn/privates.js';
-import PlayableObject from '../modules/playable.js';
+import Playable from '../modules/playable.js';
 
 // Import the Rust WASM module
 import initModule from './beat-oscillator/pkg/beat_oscillator.js';
@@ -24,16 +24,16 @@ function initializeModule() {
 }
 
 /**
-BeatOscillator(id, settings, transport)
+BeatOscillator(transport, data)
 Generates rhythmic patterns based on Fourier analysis. Uses zero-crossings of a Fourier series to create beats with specific velocities.
 **/
 export default class BeatOscillator extends Playable {
-    constructor(id, settings = {}, transport) {
-        super(settings);
+    constructor(transport, data = {}) {
+        super(transport && transport.context);
 
         const options = Object.assign({
             harmonics: 128
-        }, settings);
+        }, data);
 
         const priv = privates(this);
         priv.harmonics = options.harmonics;

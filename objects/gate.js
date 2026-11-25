@@ -1,5 +1,5 @@
 /**
-Gate(transport, settings)
+Gate(transport, data)
 Creates a noise gate for removing signals below a threshold.
 **/
 
@@ -29,45 +29,45 @@ export default class Gate extends NodeObject {
     #sidechainFreq;
     #sidechainQ;
 
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Convert threshold from gain (0-1) to dB
         let thresholdDb;
 
-        if (settings.threshold !== undefined) {
+        if (data.threshold !== undefined) {
             // If threshold is provided as gain value (0-1), convert to dB
-            thresholdDb = gainToDb(settings.threshold);
+            thresholdDb = gainToDb(data.threshold);
         } else {
             // Default to -40dB if not provided
             thresholdDb = -40;
         }
 
         // Create DynamicsProcessor with gate mode
-        const gateSettings = {
-            ...settings,
+        const gateData = {
+            ...data,
             mode: 'gate',
             // Set a high ratio by default for gate-like behavior
-            ratio: settings.ratio !== undefined ? settings.ratio : 40,
+            ratio: data.ratio !== undefined ? data.ratio : 40,
             // Use the gain-based threshold (converted to dB)
             threshold: thresholdDb,
             // Default to clean character
-            character: settings.character || 'clean'
+            character: data.character || 'clean'
         };
 
-        const node = new DynamicsProcessor(transport.context, gateSettings);
-        super(transport, node);
+        const node = new DynamicsProcessor(transport.context, gateData);
+        super(transport, gateData, node);
 
         this.#node = node;
         this.#threshold = dbToGain(thresholdDb); // Store as gain (0-1)
-        this.#attack = settings.attack !== undefined ? settings.attack : 0.001;
-        this.#release = settings.release !== undefined ? settings.release : 0.1;
-        this.#ratio = gateSettings.ratio;
-        this.#knee = settings.knee !== undefined ? settings.knee : 6;
-        this.#detectionMode = settings.detectionMode || 'rms';
-        this.#character = gateSettings.character;
-        this.#sidechainExternal = settings.sidechainExternal || false;
-        this.#sidechainFilter = settings.sidechainFilter || false;
-        this.#sidechainFreq = settings.sidechainFreq || 1000;
-        this.#sidechainQ = settings.sidechainQ || 0.7;
+        this.#attack = data.attack !== undefined ? data.attack : 0.001;
+        this.#release = data.release !== undefined ? data.release : 0.1;
+        this.#ratio = gateData.ratio;
+        this.#knee = data.knee !== undefined ? data.knee : 6;
+        this.#detectionMode = data.detectionMode || 'rms';
+        this.#character = gateData.character;
+        this.#sidechainExternal = data.sidechainExternal || false;
+        this.#sidechainFilter = data.sidechainFilter || false;
+        this.#sidechainFreq = data.sidechainFreq || 1000;
+        this.#sidechainQ = data.sidechainQ || 0.7;
     }
 
     // Threshold as gain value (0-1) where 0 is -infinity dB and 1 is 0 dBFS
@@ -193,14 +193,14 @@ export default class Gate extends NodeObject {
         ratio:     { min: 2, max: 100, default: 40, label: 'Ratio' },
         knee:      { min: 0, max: 40, default: 6, unit: 'dB', label: 'Knee' },
         detectionMode: {
-            options: ['peak', 'rms', 'logrms'],
+            values:  ['peak', 'rms', 'logrms'],
             default: 'rms',
-            label: 'Detection'
+            label:   'Detection'
         },
         character: {
-            options: ['clean', 'smooth', 'punchy', 'vintage'],
+            values:  ['clean', 'smooth', 'punchy', 'vintage'],
             default: 'clean',
-            label: 'Character'
+            label:   'Character'
         },
 
         // Sidechain parameters

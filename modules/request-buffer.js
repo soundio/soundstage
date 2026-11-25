@@ -1,18 +1,35 @@
 import { log } from './log.js';
 
-// Fetch audio buffer from a URL and decode it
+// Per-context map of url -> Promise<AudioBuffer> so contexts never share decoded buffers
+const contexts = new WeakMap();
 
-const requests = {};
+function getContextCache(context) {
+    let map = contexts.get(context);
+    if (!map) {
+        map = new Map();
+        contexts.set(context, map);
+    }
+    return map;
+}
 
 export default function requestBuffer(context, url) {
-    return requests[url] || (requests[url] = new Promise((resolve, reject) => {
-        if (window.DEBUG) { log('Loading', 'buffer', url); }
-        var request = new XMLHttpRequest();
-        request.open('GET', url, true);
-        request.responseType = 'arraybuffer';
-        request.onload = () => context.decodeAudioData(request.response, resolve, reject);
-        request.onerror = reject;
-        request.send();
-    }));
+    const cache = getContextCache(context);
+    if (cache.has(url)) return cache.get(url);
+
+    if (globalThis.DEBUG) { log('Loading', 'buffer', url); }
+
+    // Fetch binary audio and decode into context's sample rate
+    const promise = fetch(url, {
+        mode: 'cors',
+        credentials: 'omit'
+    })
+    .then((response) => {
+        if (!response.ok) throw new Error('HTTP ' + response.status + ' loading ' + url);
+        return response.arrayBuffer();
+    })
+    .then((arrayBuffer) => context.decodeAudioData(arrayBuffer));
+
+    cache.set(url, promise);
+    return promise;
 }
 

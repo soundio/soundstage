@@ -1,19 +1,23 @@
 
 import Stream           from 'fn/stream/stream.js';
-import { NOTE_ADDRESS } from 'sequence/modules/event/address.js';
+import { TYPES }        from 'sequence/modules/event/types.js';
+import { CURVES }       from 'sequence/modules/event/curves.js';
+import { NOTE_ADDRESS, unpackParam, unpackCurve } from 'sequence/modules/event/address.js';
+import { toParamName }  from 'sequence/modules/event/params.js';
 import { t60 }          from '../constants.js';
+import { TOKEN }        from '../playable.js';
+import Event            from '../events/event.js';
 import { isAudioParamLike, schedulers } from '../param.js';
 
 /**
-DefaultInput(context, events, object)
+DefaultInput(context, object)
 
-Default leaf event input (`input(0)`) for a `StageObject`. Receives integer
-slot indices `i` into a shared 24-byte `Events` buffer whose timestamps and
-durations are already in AudioContext seconds, and dispatches them onto
-`object.node || object`:
+Default leaf event input (`input(0)`) for a `StageObject`. Receives pooled
+`Event` views whose timestamps and durations are already in AudioContext
+seconds, and dispatches them onto `object`:
 
 ```
-slot i (seconds) ---> DefaultInput ---> target.start(time, pitch, gain[, offset])
+event (seconds) ---> DefaultInput ---> target.start(time, pitch, gain[, offset])
                           |               -> stored in #voices[id] (1..255)
                           +-----------> #voices[id].stop(time)   (id > 0)
                           |               or target.stop(time, pitch, gain) (id = 0)
@@ -25,55 +29,54 @@ input alive.
 **/
 
 
-function stopVoices(voices, stopTimes, time) {
+function stopVoices(voices, stopTimes, tokens, time) {
     // Stop every active or future-cued voice slot and clear its reference
     for (let id = 1; id < 256; id++) {
         const voice = voices[id];
         if (voice) {
-            // Skip voices whose previously scheduled stop has already passed
-            if (stopTimes[id] > time) voice.stop(time);
+            // Skip voices whose stop has passed or that were stolen and recycled for another note
+            if (stopTimes[id] > time && (!tokens[id] || voice[TOKEN] === tokens[id])) {
+                voice.stop(time);
+            }
             voices[id]    = undefined;
             stopTimes[id] = 0;
+            tokens[id]    = 0;
         }
     }
 }
 
 
 export default class DefaultInput extends Stream {
-    #events;
     #voices    = new Array(256);
     #stopTimes = new Float64Array(256);
+    #tokens    = new Float64Array(256);
 
-    constructor(context, events, object) {
+    constructor(context, object) {
         super();
         this.context = context || null;
-        this.#events = events;
-        this.object  = object.node || object;
+        this.object  = object;
     }
 
     /**
-    .push(index)
-    Reads slot `index` (in AudioContext seconds) from the `Events` buffer and
-    dispatches it onto `this.object.node || this.object`.
+    .push(event)
+    Dispatches a pooled `Event` view (in AudioContext seconds) onto
+    `this.object`.
     **/
-    push(index) {
-        const events = this.#events;
+    push(event) {
         const object = this.object;
-        const event  = events.at(index);
+        let time     = event[0];
 
-        let time     = event.beat;
-
-        switch (event.type) {
-            case 'start': {
+        switch (event[1]) {
+            case TYPES.start: {
                 // Skip targets that cannot start notes
                 if (typeof object.start !== 'function') {
                     console.warn(`Object has no .start() - event ${ event } dropped`);
                     break;
                 }
 
-                const pitch = event.number;
-                const gain  = event.gain;
-                const id    = event.id;
+                const pitch = event[2];
+                const gain  = event[3];
+                const id    = event.events.u8[Event.BYTES * event.index + 23];
 
                 // Clamp past onset times to currentTime and pass elapsed offset
                 let offset = 0;
@@ -87,13 +90,16 @@ export default class DefaultInput extends Stream {
                 if (id) {
                     const existing = this.#voices[id];
                     if (existing) {
-                        if (this.#stopTimes[id] > time) existing.stop(time);
+                        if (this.#stopTimes[id] > time && (!this.#tokens[id] || existing[TOKEN] === this.#tokens[id])) {
+                            existing.stop(time);
+                        }
                         this.#voices[id]    = undefined;
                         this.#stopTimes[id] = 0;
+                        this.#tokens[id]    = 0;
                     }
                 }
 
-                // Start voice and track stoppable handle by note id
+                // Start voice and track stoppable handle + activation token by note id
                 const voice = offset ?
                     object.start(time, pitch, gain, offset) :
                     object.start(time, pitch, gain) ;
@@ -101,16 +107,24 @@ export default class DefaultInput extends Stream {
                 if (id && voice && typeof voice.stop === 'function') {
                     this.#voices[id]    = voice;
                     this.#stopTimes[id] = Infinity;
+                    this.#tokens[id]    = voice[TOKEN] || 0;
                 }
                 break;
             }
 
-            case 'stop': {
-                // Read note id
-                const id = event.id;
+            case TYPES.stop: {
+                // Read internal note id directly from backing Events buffer
+                const id = event.events.u8[Event.BYTES * event.index + 23];
                 if (id) {
                     const voice = this.#voices[id];
                     if (voice) {
+                        // Ignore stale stops when pooled voice was stolen and restarted for another note
+                        if (this.#tokens[id] && voice[TOKEN] !== this.#tokens[id]) {
+                            this.#voices[id]    = undefined;
+                            this.#stopTimes[id] = 0;
+                            this.#tokens[id]    = 0;
+                            break;
+                        }
                         const now = this.context ? this.context.currentTime : Infinity;
                         // Only reschedule when this stop is earlier than any cued stop
                         if (time < this.#stopTimes[id]) {
@@ -121,6 +135,7 @@ export default class DefaultInput extends Stream {
                         if (this.#stopTimes[id] <= now) {
                             this.#voices[id]    = undefined;
                             this.#stopTimes[id] = 0;
+                            this.#tokens[id]    = 0;
                         }
                     }
                     break;
@@ -132,46 +147,47 @@ export default class DefaultInput extends Stream {
                     break;
                 }
 
-                object.stop(time, event.number, event.gain);
+                object.stop(time, event[2], event[3]);
                 break;
             }
 
             // chord — disabled until StageObjects implement .chord()
             /*
-            case 'chord': {
+            case TYPES.chord: {
                 if (typeof object.chord === 'function') {
-                    object.chord(time, event.number, event.hsid, event.duration);
+                    object.chord(time, event[2], event[3], event[4]);
                 }
                 break;
             }
             */
 
-            case 'control': {
+            case TYPES.control: {
+                const addr = event[2];
                 // Reserved note-id control (0xFF00..0xFFFF) — per-note expression
-                if (event.address >= NOTE_ADDRESS) break;
+                if (addr >= NOTE_ADDRESS) break;
 
                 // Ignore unknown object properties
-                const name = event.param;
+                const name = toParamName(unpackParam(addr));
                 if (!name || !(name in object)) {
                     console.warn(`Object has no property .${ name } - event ${ event } dropped`);
                     break;
                 }
 
-                const curve    = event.curve;
-                const value    = event.value;
-                const duration = event.duration;
+                const curve    = unpackCurve(addr);
+                const value    = event[3];
+                const duration = event[4];
                 const param    = object[name];
 
                 // Schedule AudioParam automation and invalidate its signal
                 if (isAudioParamLike(param)) {
                     // Ignore curve events until pre-registered curve ids exist
-                    if (curve === 'curve') break;
+                    if (curve === CURVES.curve) break;
                     // Schedule automation
                     schedulers[curve](param, time, value, duration);
                     // Update reactive data
                     if (param.signal) {
                         param.signal.invalidateUntil(
-                            curve === 'target' ?
+                            curve === CURVES.target ?
                                 time + duration * t60 :
                                 time + duration
                         );
@@ -180,13 +196,10 @@ export default class DefaultInput extends Stream {
                 }
 
                 // Plain property: only 'set' assignments apply
-                if (curve === 'set') object[name] = value;
+                if (curve === CURVES.set) object[name] = value;
                 break;
             }
         }
-
-        // Return pooled event view immediately
-        event.release();
     }
 
     /**
@@ -195,7 +208,7 @@ export default class DefaultInput extends Stream {
     permanently stops this input stream.
     **/
     stop(time = this.context ? this.context.currentTime : 0) {
-        stopVoices(this.#voices, this.#stopTimes, time);
+        stopVoices(this.#voices, this.#stopTimes, this.#tokens, time);
         return super.stop();
     }
 }

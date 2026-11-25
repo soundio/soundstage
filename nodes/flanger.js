@@ -47,85 +47,123 @@ AudioParam controlling dry gain.
 AudioParam controlling effect gain.
 **/
 
-import Graph from '../modules/graph.js';
-//import { validateOscillatorType } from '../oscillator.js';
+import { connect } from '../modules/connect.js';
 
-const assign = Object.assign;
-
-const graph = {
-    nodes: {
-        splitter:   { type: 'channel-splitter', data: { numberOfOutputs: 2 } },
-        fbMerger:   { type: 'channel-merger',   data: { numberOfInputs: 2 } },
-        fbSplitter: { type: 'channel-splitter', data: { numberOfOutputs: 2 } },
-        fb:         { type: 'gain',             data: { channelCount: 2, gain: 0.0625 } },
-        osc:        { type: 'oscillator',       data: { type: 'triangle', frequency: 0.333333333 } },
-        ldepth:     { type: 'gain',             data: { channelCount: 1, channelCountMode: 'explicit', gain: 0 } },
-        rdepth:     { type: 'gain',             data: { channelCount: 1, channelCountMode: 'explicit', gain: 0 } },
-        ldelay:     { type: 'delay',            data: { channelCount: 1, maxDelayTime: 4 } },
-        rdelay:     { type: 'delay',            data: { channelCount: 1, maxDelayTime: 4 } },
-        merger:     { type: 'channel-merger',   data: { numberOfInputs: 2 } },
-        output:     { type: 'gain',             data: { channelCount: 2, gain: 1 } },
-        depth:      { type: 'constant',         data: { offset: 0.0015609922621756954 } },
-        delay:      { type: 'constant',         data: { offset: 0.012 } },
-        inverter:   { type: 'gain',             data: { channelCount: 1, channelCountMode: 'explicit', gain: -1 } },
-        wet:        { type: 'gain',             data: { channelCount: 2, gain: 0 } },
-        dry:        { type: 'gain',             data: { channelCount: 2, gain: 1 } },
-        mix:        { type: 'constant',         data: { offset: 0.5 } },
-        invmix:     { type: 'gain',             data: { gain: -1 } }
-    },
-
-    connections: [
-        'this',         'splitter',
-        'this',         'dry',
-        'splitter.0',   'ldelay',
-        'splitter.1',   'rdelay',
-        'ldelay',       'fbMerger.0',
-        'rdelay',       'fbMerger.1',
-        'fbMerger',     'fb',
-        'fb',           'fbSplitter',
-        'fbSplitter.1', 'ldelay',
-        'fbSplitter.0', 'rdelay',
-        'osc',          'ldepth',
-        'osc',          'rdepth',
-        'ldepth',       'ldelay.delayTime',
-        'rdepth',       'rdelay.delayTime',
-        'ldelay',       'merger.0',
-        'rdelay',       'merger.1',
-        'merger',       'wet',
-        'wet',          'output',
-        'dry',          'output',
-        'depth',        'ldepth.gain',
-        'depth',        'inverter',
-        'inverter',     'rdepth.gain',
-        'delay',        'ldelay.delayTime',
-        'delay',        'rdelay.delayTime',
-        'mix',          'wet.gain',
-        'mix',          'invmix',
-        'invmix',       'dry.gain'
-    ],
-
-    properties: {
-        type:      'osc.type',
-        frequency: 'osc.frequency',
-        feedback:  'fb.gain',
-        depth:     'depth.offset',
-        delay:     'delay.offset',
-        mix:       'mix.offset'
-    }
-};
+const define = Object.defineProperties;
 
 export default class Flanger extends GainNode {
-    constructor(context, settings) {
-        super(context, settings);
+    #osc;
+    #output;
+    #sources;
+    #nodes;
 
-        // Set up the graph
-        Graph.call(this, context, graph, settings);
+    constructor(context, settings = {}) {
+        super(context, settings.gain !== undefined ? { gain: settings.gain } : undefined);
 
-        this.get('osc').start(context.currentTime);
-        this.get('depth').start(context.currentTime);
-        this.get('delay').start(context.currentTime);
-        this.get('mix').start(context.currentTime);
+        // Stereo split/merge and delay lines
+        const splitter   = new ChannelSplitterNode(context, { numberOfOutputs: 2 });
+        const fbMerger   = new ChannelMergerNode(context, { numberOfInputs: 2 });
+        const fbSplitter = new ChannelSplitterNode(context, { numberOfOutputs: 2 });
+        const fb         = new GainNode(context, { channelCount: 2, gain: settings.feedback ?? 0.0625 });
+        const ldelay     = new DelayNode(context, { channelCount: 1, maxDelayTime: 4 });
+        const rdelay     = new DelayNode(context, { channelCount: 1, maxDelayTime: 4 });
+        const merger     = new ChannelMergerNode(context, { numberOfInputs: 2 });
+
+        // LFO and opposing-phase stereo depth modulation
+        const osc      = this.#osc = new OscillatorNode(context, {
+            type:      settings.type      ?? 'triangle',
+            frequency: settings.frequency ?? 0.333333333
+        });
+        const ldepth   = new GainNode(context, { channelCount: 1, channelCountMode: 'explicit', gain: 0 });
+        const rdepth   = new GainNode(context, { channelCount: 1, channelCountMode: 'explicit', gain: 0 });
+        const depth    = new ConstantSourceNode(context, { offset: settings.depth ?? 0.0015609922621756954 });
+        const delay    = new ConstantSourceNode(context, { offset: settings.delay ?? 0.012 });
+        const inverter = new GainNode(context, { channelCount: 1, channelCountMode: 'explicit', gain: -1 });
+
+        // Wet/dry mix and output bus
+        const wet    = new GainNode(context, { channelCount: 2, gain: 0 });
+        const dry    = new GainNode(context, { channelCount: 2, gain: 1 });
+        const mix    = new ConstantSourceNode(context, { offset: settings.mix ?? 0.5 });
+        const invmix = new GainNode(context, { gain: -1 });
+        const output = this.#output = new GainNode(context, { channelCount: 2, gain: 1 });
+
+        this.#sources = [osc, depth, delay, mix];
+        this.#nodes   = [
+            splitter, fbMerger, fbSplitter, fb, ldelay, rdelay, merger,
+            osc, ldepth, rdepth, depth, delay, inverter, wet, dry, mix, invmix, output
+        ];
+
+        // Wire input (this GainNode) to splitter and dry path
+        AudioNode.prototype.connect.call(this, splitter);
+        AudioNode.prototype.connect.call(this, dry);
+
+        // Wire dry and wet output paths
+        connect(dry, output);
+        connect(merger, wet, output);
+
+        // Wire left and right delay lines -> stereo merger
+        connect(splitter, 0, ldelay, 0, 0, merger);
+        connect(splitter, 1, rdelay, 0, 1, merger);
+
+        // Wire cross-channel (ping-pong) feedback loop
+        connect(ldelay, 0, 0, fbMerger);
+        connect(rdelay, 0, 1, fbMerger);
+        connect(fbMerger, fb, fbSplitter);
+        connect(fbSplitter, 1, ldelay);
+        connect(fbSplitter, 0, rdelay);
+
+        // Wire LFO modulation -> opposing-phase left/right delayTime
+        connect(osc, ldepth, ldelay.delayTime);
+        connect(osc, rdepth, rdelay.delayTime);
+        connect(depth, ldepth.gain);
+        connect(depth, inverter, rdepth.gain);
+
+        // Wire base delay time -> both delay lines
+        connect(delay, ldelay.delayTime);
+        connect(delay, rdelay.delayTime);
+
+        // Wire mix control -> wet.gain (+) and dry.gain (-)
+        connect(mix, wet.gain);
+        connect(mix, invmix, dry.gain);
+
+        // Expose flanger AudioParams directly on this node
+        define(this, {
+            frequency: { value: osc.frequency, enumerable: true },
+            feedback:  { value: fb.gain,       enumerable: true },
+            depth:     { value: depth.offset,  enumerable: true },
+            delay:     { value: delay.offset,  enumerable: true },
+            mix:       { value: mix.offset,    enumerable: true }
+        });
+
+        // Start LFO and control constants
+        const now = context.currentTime;
+        osc.start(now);
+        depth.start(now);
+        delay.start(now);
+        mix.start(now);
+    }
+
+    get type()      { return this.#osc.type; }
+    set type(value) { this.#osc.type = value; }
+
+    connect() {
+        return this.#output.connect.apply(this.#output, arguments);
+    }
+
+    disconnect() {
+        return this.#output.disconnect.apply(this.#output, arguments);
+    }
+
+    destroy() {
+        AudioNode.prototype.disconnect.call(this);
+        for (let i = 0; i < this.#sources.length; i++) this.#sources[i].stop();
+        for (let i = 0; i < this.#nodes.length; i++)   this.#nodes[i].disconnect();
+        this.#sources.length = 0;
+        this.#nodes.length   = 0;
+        return this;
     }
 }
 
-assign(Flanger.prototype, Graph.prototype);
+define(Flanger.prototype, {
+    type: { enumerable: true }
+});

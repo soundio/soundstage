@@ -18,6 +18,7 @@ import { timeAtDomTime, domTimeAtTime } from '../context.js';
 import DefaultInput   from '../object/default-input.js';
 import Events         from '../events.js';
 import NoteIdentifier from '../events/note-identifier.js';
+import Event        from '../events/event.js';
 import StartEvent   from '../events/start.js';
 import StopEvent    from '../events/stop.js';
 import ControlEvent from '../events/control.js';
@@ -32,24 +33,24 @@ const transport = {
 };
 
 
-function collect(sequencer, events) {
+function collect(sequencer) {
     const out = [];
     const consumer = new Consumer();
-    consumer.push = (index) => {
-        const ev = events.at(index);
+    consumer.push = (ev) => {
         if (ev instanceof StopEvent) {
-            out.push({ type: 'stop', beat: ev.beat, target: ev.target, pitch: ev.number, gain: ev.gain, id: ev.id });
+            const id = ev.events.u8[Event.BYTES * ev.index + 23];
+            out.push({ type: 'stop', beat: ev[0], target: ev.target, pitch: ev[2], gain: ev[3], id });
         }
         else if (ev instanceof StartEvent) {
-            out.push({ type: 'start', beat: ev.beat, target: ev.target, pitch: ev.number, gain: ev.gain, id: ev.id });
+            const id = ev.events.u8[Event.BYTES * ev.index + 23];
+            out.push({ type: 'start', beat: ev[0], target: ev.target, pitch: ev[2], gain: ev[3], id });
         }
         else if (ev instanceof ControlEvent) {
-            out.push({ type: 'control', beat: ev.beat, target: ev.target, param: ev.param, curve: ev.curve, value: ev.value, duration: ev.duration });
+            out.push({ type: 'control', beat: ev[0], target: ev.target, param: ev.name, curve: ev.curve, value: ev[3], duration: ev[4] });
         }
         else if (ev instanceof ChordEvent) {
-            out.push({ type: 'chord', beat: ev.beat, target: ev.target, root: ev.root, number: ev.number, hsid: ev.hsid, duration: ev.duration });
+            out.push({ type: 'chord', beat: ev[0], target: ev.target, root: ev.root, number: ev[2], hsid: ev[3], duration: ev[4] });
         }
-        ev.release();
     };
     sequencer.pipe(consumer);
     return out;
@@ -1092,7 +1093,7 @@ Deno.test('Sequencer immediate .stop() / .start() / .seek() inside lookahead flu
             return { stop() {} };
         }
     };
-    const input = new DefaultInput(ctx, events, synth);
+    const input = new DefaultInput(ctx, synth);
     sequencer.pipe(input);
 
     out.length = 0;
@@ -1667,5 +1668,42 @@ Deno.test('polyfillCancelAndHold() emulates W3C cancelAndHoldAtTime across linea
     p5.cancelAndHoldAtTime(2.5);
     equals(p5.calls, [
         ['cancel', 2.5]
+    ]);
+});
+
+Deno.test('Sequencer.seek() mid-frame backfills immediately even before Frames.currentTime advances to frame.t2', () => {
+    // 120 BPM live transport where Frames.currentTime still holds frame.t1 while post-sequencer listeners run
+    const ctx = { currentTime: 3.8 };
+    const liveTransport = {
+        context: ctx,
+        status:  'running',
+        frames:  { currentTime: 3.8 }, // beat 7.6 (start of frame [7.6, 8.25))
+        timeAtBeat:    (b) => b * 0.5,
+        beatAtTime:    (t) => t * 2,
+        timeAtDomTime: ()  => ctx.currentTime
+    };
+
+    const seq = Sequence.from({
+        events: [
+            [0,   'note', 'C4', 0.5, 0.5],
+            [7.5, 'note', 'G4', 0.5, 0.4]
+        ]
+    });
+
+    const ids       = new NoteIdentifier();
+    const events    = new Events();
+    const sequencer = new Sequencer(liveTransport, ids, events, seq, 1);
+    const out       = collect(sequencer);
+
+    // Push straddling frame [7.6, 8.25) while frames.currentTime is still at 3.8s (beat 7.6)
+    sequencer.start(0);
+    sequencer.push({ b1: 7.6, b2: 8.25 });
+    out.length = 0;
+
+    // Post-sequencer frame listener calls seek(8.0, 0) BEFORE Frames updates frames.currentTime = 4.125s!
+    // Must backfill [8.0, 8.25) immediately -> C4 starts right on beat 8.0 (t=4.0s) with zero pause!
+    sequencer.seek(8.0, 0);
+    equals(out.map((e) => [e.type, e.beat, e.pitch]), [
+        ['start', 4.0, 60]
     ]);
 });

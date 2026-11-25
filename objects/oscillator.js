@@ -1,14 +1,14 @@
 /**
-Oscillator(transport, settings)
+Oscillator(transport, data)
 Creates an oscillator node with configurable frequency, type and detune.
 **/
 
 import NodeObject from '../modules/node-object.js';
 
 export default class Oscillator extends NodeObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Create the OscillatorNode and pass it to NodeObject constructor
-        super(transport, new OscillatorNode(transport.context, settings));
+        super(transport, data, new OscillatorNode(transport.context, data));
     }
 
     static config = {

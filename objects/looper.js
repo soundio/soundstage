@@ -1,31 +1,19 @@
 
 /**
-Looper(transport, options)
+Looper(transport, data)
 A recorder/looper that can record and play back audio loops.
 **/
 
 import Data           from 'fn/data.js';
 import mod            from 'fn/mod.js';
-import GraphObject    from '../modules/graph-object.js';
+import AudioObject    from '../modules/audio-object.js';
 import Playable       from '../modules/playable.js';
 import BufferRecorder from '../nodes/buffer-recorder.js';
 import Loop           from '../nodes/loop.js';
 
 import { getPerformanceLatency } from '../modules/context.js';
 
-
-const graph = {
-    nodes: {
-        input:  { type: 'buffer-recorder' },
-        rate:   { type: 'gain', data: { gain: 1 } },
-        output: { type: 'gain', data: { gain: 1 } }
-    },
-
-    properties: {
-        rate:  'rate.gain',
-        level: 'output.gain'
-    }
-};
+const define = Object.defineProperties;
 
 function stop(object) {
     object.stop();
@@ -147,27 +135,57 @@ function createLoopSynced(context, recorder, beats, duration, length, recordTime
 // LooperRecorder that each register as 'looper' in different dev contexts?
 
 
-export default class Looper extends GraphObject {
+export default class Looper extends AudioObject {
     #state = {};
+    #input;
+    #rate;
+    #output;
 
-    constructor(transport, options) {
-        // Initialise object with node graph
-        super(transport, graph, 1, 0);
+    constructor(transport, data) {
+        super(transport, undefined, 1, 0);
         // Mix in playable
         new Playable(transport.context, this);
+
+        const { context } = transport;
+        this.#input  = new BufferRecorder(context);
+        this.#rate   = new GainNode(context, { gain: 1 });
+        this.#output = new GainNode(context, { gain: 1 });
+
+        // Expose rate and level AudioParams directly on this object
+        define(this, {
+            rate:  { value: this.#rate.gain,   enumerable: true },
+            level: { value: this.#output.gain, enumerable: true }
+        });
 
         this.loops               = [];
         this.latencyCompensation = true;
         this.fadeDuration        = 0.006;
-        this.beats               = options?.beats || 0;
-        this.autoBeats           = options?.autoBeats || 4;
+        this.beats               = data?.beats || 0;
+        this.autoBeats           = data?.autoBeats || 4;
 
         Object.defineProperty(this, 'numberOfOutputs', { value: 1 });
-        transport.connect(this.get('rate'));
-
-
+        transport.connect(this.#rate);
 
         window.l = this;
+    }
+
+    /**
+    .get(name)
+    Exposes `'input'`, `'rate'`, and `'output'` internal nodes.
+    **/
+    get(name) {
+        if (name === 'input')  return this.#input;
+        if (name === 'rate')   return this.#rate;
+        if (name === 'output') return this.#output;
+        return undefined;
+    }
+
+    destroy() {
+        super.destroy();
+        this.#input.disconnect();
+        this.#rate.disconnect();
+        this.#output.disconnect();
+        return this;
     }
 
     /**
@@ -321,7 +339,7 @@ console.log('DURATION LOOPER', duration, beats);
             }
 
             // Connect loop into rate and output
-            this.get('rate').connect(loop.get('rateinput'));
+            this.get('rate').connect(loop.rateinput);
             loop.connect(this.get('output'));
 
             // Add to loops and make the change observable
@@ -402,9 +420,9 @@ console.log('DURATION LOOPER', duration, beats);
     }
 
     static config = {
-        sync:                { label: 'Tempo sync' },
-        latencyCompensation: { label: 'Latency compensation' },
-        spread:              { label: 'Spread panning' },
+        sync:                { type: 'boolean', default: false, label: 'Tempo sync' },
+        latencyCompensation: { type: 'boolean', default: true,  label: 'Latency compensation' },
+        spread:              { type: 'boolean', default: false, label: 'Spread panning' }
     };
 }
 

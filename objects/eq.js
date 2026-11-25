@@ -1,61 +1,73 @@
 /**
-EQ(transport, settings)
+EQ(transport, data)
 Creates an equalizer object with four filter bands: low, lomid, himid, and high.
 **/
 
-import GraphObject from '../modules/graph-object.js';
+import StageObject from '../modules/stage-object.js';
+import AudioObject from '../modules/audio-object.js';
+import { connect } from '../modules/connect.js';
 
-// Define the graph structure at module scope
-const graph = {
-    nodes: {
-        0:      { type: 'biquad-filter', data: { type: 'highpass',  frequency: 80,   Q: 0.78 }},
-        1:      { type: 'biquad-filter', data: { type: 'peaking',   frequency: 240,  gain: 0 }},
-        2:      { type: 'biquad-filter', data: { type: 'peaking',   frequency: 2000, gain: 0 }},
-        3:      { type: 'biquad-filter', data: { type: 'highshelf', frequency: 6000, gain: 0 }},
-    },
+const define = Object.defineProperties;
 
-    connections: [
-        'this', '0',
-        '0', '1',
-        '1', '2',
-        '2', '3'
-    ],
+function defineBand(object, prefix, filter) {
+    // Expose band filter type getter/setter and AudioParams
+    define(object, {
+        [prefix + '-type']: {
+            get() { return filter.type; },
+            set(value) { filter.type = value; },
+            enumerable: true
+        },
+        [prefix + '-freq']: { value: filter.frequency, enumerable: true },
+        [prefix + '-Q']:    { value: filter.Q,         enumerable: true },
+        [prefix + '-gain']: { value: filter.gain,      enumerable: true }
+    });
+}
 
-    properties: {
-        /** .low **/
-        'low-type':     '0.type',
-        'low-freq':     '0.frequency',
-        'low-Q':        '0.Q',
-        'low-gain':     '0.gain',
+export default class EQ extends AudioObject {
+    #low;
+    #lomid;
+    #himid;
+    #high;
 
-        /** .lomid **/
-        'lomid-type':   '1.type',
-        'lomid-freq':   '1.frequency',
-        'lomid-Q':      '1.Q',
-        'lomid-gain':   '1.gain',
+    constructor(transport, data = {}) {
+        super(transport, undefined, 1, 0);
 
-        /** .himid **/
-        'himid-type':   '2.type',
-        'himid-freq':   '2.frequency',
-        'himid-Q':      '2.Q',
-        'himid-gain':   '2.gain',
+        const { context } = transport;
+        const low   = this.#low   = new BiquadFilterNode(context, { type: 'highpass',  frequency: 80,   Q: 0.78 });
+        const lomid = this.#lomid = new BiquadFilterNode(context, { type: 'peaking',   frequency: 240,  gain: 0 });
+        const himid = this.#himid = new BiquadFilterNode(context, { type: 'peaking',   frequency: 2000, gain: 0 });
+        const high  = this.#high  = new BiquadFilterNode(context, { type: 'highshelf', frequency: 6000, gain: 0 });
 
-        /** .high **/
-        'high-type':    '3.type',
-        'high-freq':    '3.frequency',
-        'high-Q':       '3.Q',
-        'high-gain':    '3.gain'
-    },
+        // Wire four filter bands in series
+        connect(low, lomid, himid, high);
 
-    output: '3'
-};
+        // Expose per-band filter parameters
+        defineBand(this, 'low',   low);
+        defineBand(this, 'lomid', lomid);
+        defineBand(this, 'himid', himid);
+        defineBand(this, 'high',  high);
 
-export default class EQ extends GraphObject {
-    constructor(transport, settings = {}) {
-        // Initialize GraphObject with the graph
-        super(transport, graph, 1, 0, settings);
+        // Apply initial band data
+        StageObject.assign(this, data);
+    }
 
-        // Apply any initial settings (these will be automatically handled by graph-object.js)
+    /**
+    .get(name)
+    Exposes `'input'` (low band) and `'output'` (high band) nodes.
+    **/
+    get(name) {
+        if (name === 'input')  return this.#low;
+        if (name === 'output') return this.#high;
+        return undefined;
+    }
+
+    destroy() {
+        super.destroy();
+        this.#low.disconnect();
+        this.#lomid.disconnect();
+        this.#himid.disconnect();
+        this.#high.disconnect();
+        return this;
     }
 
     static config = {

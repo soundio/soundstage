@@ -13,28 +13,43 @@ reasonable rate. We compile the worker from a string to guard against Cross
 Origin issues.
 */
 
-const worker = compileWorker(`
-    let count = 0;
-    let interval;
+let worker;
 
-    const commands = {
-        start: (data) => {
-            interval = setInterval(
-                () => self.postMessage(++count),
-                data.duration * 1000
-            );
-        },
+function getWorker() {
+    if (worker) return worker;
 
-        stop: () => {
-            clearInterval(interval);
-            interval = undefined;
-        }
+    // Lazily compile timer worker on first active stream
+    worker = compileWorker(`
+        let count = 0;
+        let interval;
+
+        const commands = {
+            start: (data) => {
+                interval = setInterval(
+                    () => self.postMessage(++count),
+                    data.duration * 1000
+                );
+            },
+
+            stop: () => {
+                clearInterval(interval);
+                interval = undefined;
+            }
+        };
+
+        self.onmessage = (e) => {
+            commands[e.data.command](e.data);
+        };
+    `);
+
+    worker.onmessage = function frame(e) {
+        count = e.data;
+        let n = -1;
+        while (++n < streams.length) streams[n].push(count);
     };
 
-    self.onmessage = (e) => {
-        commands[e.data.command](e.data);
-    };
-`);
+    return worker;
+}
 
 
 const startMessage = { command: 'start' };
@@ -61,7 +76,7 @@ function addStream(stream) {
     // If the worker timer is not currently active, start it going
     if (streams.length === 1) {
         startMessage.duration = TimesStream.duration;
-        worker.postMessage(startMessage);
+        getWorker().postMessage(startMessage);
     }
 }
 
@@ -70,14 +85,8 @@ function removeStream(stream) {
     remove(streams, stream);
 
     // If there are no streams left stop the worker timer
-    if (!streams.length) worker.postMessage(stopMessage);
+    if (!streams.length && worker) worker.postMessage(stopMessage);
 }
-
-worker.onmessage = function frame(e) {
-    count = e.data;
-    let n = -1;
-    while (++n < streams.length) streams[n].push(count);
-};
 
 
 export default class TimesStream extends ColdStream {

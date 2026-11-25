@@ -61,6 +61,7 @@ In all cases the time returned is the time at which the curve hits -90dB.
 
 export function releaseAtTime30(param, duration, time) {
     if (!duration) {
+        param.cancelScheduledValues(time);
         param.setValueAtTime(0, time);
         return time;
     }
@@ -73,6 +74,7 @@ export function releaseAtTime30(param, duration, time) {
 
 export function releaseAtTime60(param, duration, time) {
     if (!duration) {
+        param.cancelScheduledValues(time);
         param.setValueAtTime(0, time);
         return time;
     }
@@ -85,6 +87,7 @@ export function releaseAtTime60(param, duration, time) {
 
 export function releaseAtTime90(param, duration, time) {
     if (!duration) {
+        param.cancelScheduledValues(time);
         param.setValueAtTime(0, time);
         return time;
     }
@@ -198,13 +201,13 @@ time returned is the equivalent t60 time for that event's time constant).
 function scheduleFloats(param, time, events, rate = 1, scale = 1) {
     if (!events.length) return time;
 
-    let event, t, c, v, d;
+    let t, c, v, d;
     let n = -4;
     while (events[n += 4] !== undefined) {
-        t = time + event[n] / rate;
-        c = event[n + 1];
-        v = event[n + 2] * scale;
-        d = event[n + 3] / rate;
+        t = time + events[n] / rate;
+        c = events[n + 1];
+        v = events[n + 2] * scale;
+        d = events[n + 3] / rate;
         // param, time, value, duration
         schedulers[c](param, t, v, d);
     }

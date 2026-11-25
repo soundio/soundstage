@@ -1,9 +1,11 @@
 
 import toGain         from 'fn/to-gain.js';
-import Graph          from '../modules/graph.js';
+import { connect }    from '../modules/connect.js';
 import parseFrequency from '../modules/parse/parse-frequency.js';
 import parseGain      from '../modules/parse/parse-gain.js';
-import { attackAtTime, releaseAtTime60 } from '../modules/param.js';
+import { releaseAtTime60 } from '../modules/param.js';
+
+const define = Object.defineProperties;
 
 export const defaults = {
     gain:      0.25,
@@ -12,44 +14,60 @@ export const defaults = {
     resonance: 22
 };
 
-const graph = {
-    nodes: {
-        osc:    { type: 'oscillator',    data: { channelCount: 1, type: 'square', frequency: 440, detune: 0 }},
-        filter: { type: 'biquad-filter', data: { channelCount: 1 }},
-        gain:   { type: 'gain',          data: { channelCount: 1, gain: 0 }},
-        output: { type: 'gain',          data: { channelCount: 1, gain: 1 }}
-    },
+export default class Tick {
+    #osc;
+    #filter;
+    #gain;
+    #output;
 
-    connections: [
-        'osc',    'filter',
-        'filter', 'gain',
-        'gain',   'output'
-    ],
-
-    properties: {
-        gain: 'output.gain'
-    }
-};
-
-export default class Tick extends Graph {
     constructor(context, settings = {}) {
-        // Set up the node graph and define .context, .connect, .disconnect, .get
-        super(context, graph);
+        // Create osc -> filter -> envelope gain -> output gain chain
+        const osc    = this.#osc    = new OscillatorNode(context, { channelCount: 1, type: 'square', frequency: 440, detune: 0 });
+        const filter = this.#filter = new BiquadFilterNode(context, { channelCount: 1 });
+        const gain   = this.#gain   = new GainNode(context, { channelCount: 1, gain: 0 });
+        const output = this.#output = new GainNode(context, { channelCount: 1, gain: settings.gain ?? 1 });
 
-        // Set up
-        this.get('osc').start(context.currentTime);
+        connect(osc, filter, gain, output);
+
+        // Expose context (non-enumerable) and output gain AudioParam
+        define(this, {
+            context: { value: context },
+            gain:    { value: output.gain, enumerable: true }
+        });
+
+        osc.start(context.currentTime);
         this.attack    = settings.attack    ?? defaults.attack;
         this.release   = settings.release   ?? defaults.release;
         this.resonance = settings.resonance ?? defaults.resonance;
+    }
+
+    get numberOfInputs()  { return 0; }
+    get numberOfOutputs() { return 1; }
+
+    connect() {
+        return this.#output.connect.apply(this.#output, arguments);
+    }
+
+    disconnect() {
+        return this.#output.disconnect.apply(this.#output, arguments);
+    }
+
+    destroy() {
+        this.#osc.stop();
+        this.#osc.disconnect();
+        this.#filter.disconnect();
+        this.#gain.disconnect();
+        this.#output.disconnect();
+        return this;
     }
 
     start(time = this.context.currentTime, frequency = 440, gain = 0.125) {
         frequency = parseFrequency(frequency);
         gain      = parseGain(gain);
 
-        const o = this.get('osc');
-        const f = this.get('filter');
-        const g = this.get('gain');
+        const o = this.#osc;
+        const f = this.#filter;
+        const g = this.#gain;
         const attack    = this.attack;
         const release   = this.release;
         const resonance = this.resonance;

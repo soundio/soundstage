@@ -1,9 +1,11 @@
 
 import get     from 'fn/get.js';
 import toGain  from 'fn/to-gain.js';
-import todB    from 'fn/to-db.js';
+//import todB    from 'fn/to-db.js';
 import Sink    from '../nodes/sink.js';
 import { log } from './log.js';
+
+const DEBUG = globalThis.DEBUG;
 
 export const constructors = {
     // https://developer.mozilla.org/en-US/docs/Web/API/AnalyserNode/AnalyserNode
@@ -53,8 +55,8 @@ export const constructors = {
 // and doing it this way does make it easy to access wherever we have an
 // instance of a native node or a user defined node.
 
-const gain      = { min: 0,    max: toGain(6), law: 'log-24db', display: 'db', unit: 'dB' }; /* Currently display is implemented in the template */
-const frequency = { min: 16,   max: 16384,     law: 'log', unit: 'Hz' }; /* 16Hz - 16384kHz is 10 octaves */
+//const gain      = { min: 0,    max: toGain(6), law: 'log-24db', display: 'db', unit: 'dB' }; /* Currently display is implemented in the template */
+//const frequency = { min: 16,   max: 16384,     law: 'log', unit: 'Hz' }; /* 16Hz - 16384kHz is 10 octaves */
 const detune    = { min: -100, max: 100, step: 1, unit: 'cent' };
 
 // Node configs have been moved to their respective object classes
@@ -85,7 +87,7 @@ export function register(name, constructor) {
         throw new Error('Cannot register node type "' + name + '", it already exists');
     }
 
-    if (window.DEBUG) log('Nodes', 'register', name);
+    if (DEBUG) log('Nodes', 'register', name);
 
     constructors[name] = constructor;
 }
@@ -103,7 +105,10 @@ export function preload(context) {
 
     return Promise
         .all(preloadables.map((Node) => Node.preload(context)))
-        .then(() => preloadables);
+        .then(() => {
+            if (preloadables.length) log('Soundstage', 'preloaded', preloadables.map(get('name')).join(', '));
+            return preloadables;
+        });
 }
 
 export function getConfig(type) {

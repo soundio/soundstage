@@ -1,5 +1,5 @@
 /**
-ParallelEQ(transport, settings)
+ParallelEQ(transport, data)
 Creates a parallel additive/subtractive equalizer with four filter bands plus a
 dry signal path.
 
@@ -15,103 +15,86 @@ traditional serial EQs, as changing one band doesn't affect the processing of
 others. The dry path allows blending in the unprocessed signal as needed.
 **/
 
-import GraphObject from '../modules/graph-object.js';
+import StageObject from '../modules/stage-object.js';
+import AudioObject from '../modules/audio-object.js';
+import { connect } from '../modules/connect.js';
 
-// Define the graph structure at module scope
-const graph = {
-    nodes: {
-        // Input and output nodes
-        input:  { type: 'gain', data: { gain: 1 } },
-        output: { type: 'gain', data: { gain: 1 } },
+const define = Object.defineProperties;
 
-        // Dry/direct signal path
-        dry:    { type: 'gain', data: { gain: 1 } },
+function defineBand(object, prefix, filter, gain) {
+    // Expose band filter type getter/setter and AudioParams
+    define(object, {
+        [prefix + '-type']: {
+            get() { return filter.type; },
+            set(value) { filter.type = value; },
+            enumerable: true
+        },
+        [prefix + '-freq']: { value: filter.frequency, enumerable: true },
+        [prefix + '-Q']:    { value: filter.Q,         enumerable: true },
+        [prefix + '-gain']: { value: gain.gain,        enumerable: true }
+    });
+}
 
-        // Low band (lowpass filter - passes low frequencies)
-        'low-filter': { type: 'biquad-filter', data: { type: 'lowpass', frequency: 200, Q: 0.7 } },
-        'low-gain':   { type: 'gain', data: { gain: 0 } },
+export default class ParallelEQ extends AudioObject {
+    #input;
+    #output;
+    #nodes;
 
-        // Low-mid band (bandpass filter for lower mids)
-        'lomid-filter': { type: 'biquad-filter', data: { type: 'bandpass', frequency: 500, Q: 1 } },
-        'lomid-gain':   { type: 'gain', data: { gain: 0 } },
+    constructor(transport, data = {}) {
+        super(transport, undefined, 1, 0);
 
-        // High-mid band (bandpass filter for upper mids)
-        'himid-filter': { type: 'biquad-filter', data: { type: 'bandpass', frequency: 2000, Q: 1 } },
-        'himid-gain':   { type: 'gain', data: { gain: 0 } },
+        const { context } = transport;
+        const input       = this.#input  = new GainNode(context, { gain: 1 });
+        const output      = this.#output = new GainNode(context, { gain: 1 });
+        const dry         = new GainNode(context, { gain: 1 });
 
-        // High band (highpass filter - passes high frequencies)
-        'high-filter': { type: 'biquad-filter', data: { type: 'highpass', frequency: 5000, Q: 0.7 } },
-        'high-gain':   { type: 'gain', data: { gain: 0 } }
-    },
+        // Create four parallel filter + gain band paths
+        const low         = new BiquadFilterNode(context, { type: 'lowpass',  frequency: 200,  Q: 0.7 });
+        const lowGain     = new GainNode(context, { gain: 0 });
+        const lomid       = new BiquadFilterNode(context, { type: 'bandpass', frequency: 500,  Q: 1 });
+        const lomidGain   = new GainNode(context, { gain: 0 });
+        const himid       = new BiquadFilterNode(context, { type: 'bandpass', frequency: 2000, Q: 1 });
+        const himidGain   = new GainNode(context, { gain: 0 });
+        const high        = new BiquadFilterNode(context, { type: 'highpass', frequency: 5000, Q: 0.7 });
+        const highGain    = new GainNode(context, { gain: 0 });
 
-    connections: [
-        // Main signal flow
-        'this',   'input',
+        this.#nodes = [input, output, dry, low, lowGain, lomid, lomidGain, himid, himidGain, high, highGain];
 
-        // Dry path
-        'input',  'dry',
-        'dry',    'output',
+        // Wire dry path and four parallel band paths from input to output
+        connect(input, dry, output);
+        connect(input, low,   lowGain,   output);
+        connect(input, lomid, lomidGain, output);
+        connect(input, himid, himidGain, output);
+        connect(input, high,  highGain,  output);
 
-        // Low band path
-        'input',        'low-filter',
-        'low-filter',   'low-gain',
-        'low-gain',     'output',
+        // Expose dry gain and per-band filter/gain parameters
+        define(this, {
+            dry: { value: dry.gain, enumerable: true }
+        });
+        defineBand(this, 'low',   low,   lowGain);
+        defineBand(this, 'lomid', lomid, lomidGain);
+        defineBand(this, 'himid', himid, himidGain);
+        defineBand(this, 'high',  high,  highGain);
 
-        // Low-mid band path
-        'input',        'lomid-filter',
-        'lomid-filter', 'lomid-gain',
-        'lomid-gain',   'output',
+        // Apply initial data
+        StageObject.assign(this, data);
+    }
 
-        // High-mid band path
-        'input',        'himid-filter',
-        'himid-filter', 'himid-gain',
-        'himid-gain',   'output',
+    /**
+    .get(name)
+    Exposes `'input'` and `'output'` gain buses.
+    **/
+    get(name) {
+        if (name === 'input')  return this.#input;
+        if (name === 'output') return this.#output;
+        return undefined;
+    }
 
-        // High band path
-        'input',        'high-filter',
-        'high-filter',  'high-gain',
-        'high-gain',    'output'
-    ],
-
-    properties: {
-        /** .dry - Level of dry/unprocessed signal **/
-        'dry':       'dry.gain',
-
-        /** .low band **/
-        'low-type':  'low-filter.type',
-        'low-freq':  'low-filter.frequency',
-        'low-Q':     'low-filter.Q',
-        'low-gain':  'low-gain.gain',
-
-        /** .lomid band **/
-        'lomid-type':  'lomid-filter.type',
-        'lomid-freq':  'lomid-filter.frequency',
-        'lomid-Q':     'lomid-filter.Q',
-        'lomid-gain':  'lomid-gain.gain',
-
-        /** .himid band **/
-        'himid-type':  'himid-filter.type',
-        'himid-freq':  'himid-filter.frequency',
-        'himid-Q':     'himid-filter.Q',
-        'himid-gain':  'himid-gain.gain',
-
-        /** .high band **/
-        'high-type':   'high-filter.type',
-        'high-freq':   'high-filter.frequency',
-        'high-Q':      'high-filter.Q',
-        'high-gain':   'high-gain.gain'
-    },
-
-    output: 'output'
-};
-
-export default class ParallelEQ extends GraphObject {
-    constructor(transport, settings = {}) {
-        // Initialize GraphObject with the graph
-        super(transport, graph, 1, 0, settings);
-
-        // Apply any initial settings
-        // Note: GraphObject's constructor automatically applies settings
+    destroy() {
+        super.destroy();
+        for (let i = 0; i < this.#nodes.length; i++) this.#nodes[i].disconnect();
+        this.#nodes.length = 0;
+        return this;
     }
 
     static config = {

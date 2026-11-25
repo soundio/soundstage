@@ -11,7 +11,7 @@ const defaults = {};
 /* Harmoniser */
 
 export default class Harmoniser extends StageObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         const inputs = {
             0: Stream.each(overload(get(1), {
                 noteon: function(noteon) {
@@ -80,7 +80,7 @@ export default class Harmoniser extends StageObject {
         const outputs = { size: 8 };
 
         // extends StageObject
-        super(transport, inputs, outputs);
+        super(transport, undefined, inputs, outputs);
         //this.data = data;
     }
 }

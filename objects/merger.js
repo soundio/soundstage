@@ -1,14 +1,14 @@
 /**
-Merger(transport, settings)
+Merger(transport, data)
 Creates a channel merger node that combines multiple audio channels into a single output.
 **/
 
 import NodeObject from '../modules/node-object.js';
 
 export default class Merger extends NodeObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Create the ChannelMergerNode and pass it to NodeObject constructor
-        super(transport, new ChannelMergerNode(transport.context, settings));
+        super(transport, data, new ChannelMergerNode(transport.context, data));
     }
 
     static config = {

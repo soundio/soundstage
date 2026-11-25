@@ -1,7 +1,7 @@
 
 export default class AudioRegion extends StageObject {
-    constructor(transport) {
-        super(transport);
+    constructor(transport, data) {
+        super(transport, data);
     }
 
     start(time, rate) {

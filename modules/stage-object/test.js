@@ -13,6 +13,7 @@ import Sequencer    from '../sequencer.js';
 import Distributor  from '../distributor.js';
 import DefaultInput from '../object/default-input.js';
 import StageObject  from '../stage-object.js';
+import AudioObject  from '../audio-object.js';
 import {
     IO,
     IONAMES,
@@ -61,10 +62,9 @@ Deno.test('IO registry maps default, numbered channels, semantic names, and dyna
 
 Deno.test('StageObject declares named and numeric IOs without fabricating undeclared ones', () => {
     const transport = mockTransport();
-    const events    = new Events();
 
     // 1. Array of IO names
-    const a = new StageObject(transport, ['default', 'chords', 'clock'], ['default', 'monitor'], null, events);
+    const a = new StageObject(transport, undefined, ['default', 'chords', 'clock'], ['default', 'monitor']);
     equals(a.inputs,  ['default', 'chords', 'clock']);
     equals(a.outputs, ['default', 'monitor']);
     is(a.input(), a.input(0));
@@ -89,18 +89,75 @@ Deno.test('StageObject declares named and numeric IOs without fabricating undecl
     // 2. Object map with custom streams (plus legacy size/names ignored)
     const customIn = new Stream();
     const customCh = new Stream();
-    const b = new StageObject(transport, { size: 2, names: ['x'], 0: customIn, chords: customCh }, { default: true }, null, events);
+    const b = new StageObject(transport, undefined, { size: 2, names: ['x'], 0: customIn, chords: customCh }, { default: true });
     is(b.input(0), customIn);
     is(b.input('default'), customIn);
     is(b.input('chords'), customCh);
     is(b.output('default') instanceof Stream, true);
 
     // 3. Zero ports
-    const c = new StageObject(transport, 0, 0);
+    const c = new StageObject(transport, undefined, 0, 0);
     equals(c.inputs, []);
     equals(c.outputs, []);
     is(c.input(0), null);
     is(c.output(0), null);
+});
+
+Deno.test('StageObject.assign merges nested objects and guards against null values', () => {
+    const target = {
+        nested: { a: 1, b: 2 },
+        nullable: null,
+        existing: { x: 10 },
+        plain: 'before'
+    };
+
+    // Merge nested object, overwrite null target with object, and overwrite object with null
+    StageObject.assign(target, {
+        id: 99,
+        type: 'ignored',
+        style: 'ignored',
+        nested: { b: 3, c: 4 },
+        nullable: { k: 1 },
+        existing: null,
+        plain: 'after'
+    });
+
+    equals(target.nested, { a: 1, b: 3, c: 4 });
+    equals(target.nullable, { k: 1 });
+    is(target.existing, null);
+    is(target.plain, 'after');
+    is('id' in target, false);
+    is('type' in target, false);
+    is('style' in target, false);
+});
+
+Deno.test('AudioObject receives Event views on DefaultInput without needing an Events buffer', () => {
+    const transport = mockTransport(2, 0);
+    const events    = new Events();
+    const log       = [];
+
+    class TestAudio extends AudioObject {
+        constructor(t, data) {
+            super(t, data, 1, 0);
+        }
+
+        start(time, pitch, gain) {
+            log.push([time, pitch, gain]);
+        }
+    }
+
+    const obj = new TestAudio(transport, { gain: 0.75 });
+    equals(obj.inputs, ['default']);
+    equals(obj.outputs, []);
+    is(obj.gain, 0.75);
+    is(obj.input(0) instanceof DefaultInput, true);
+    is(obj.input(0).object, obj);
+
+    // Push a pooled Event view through DefaultInput
+    const ev = events.at(events.writeStart(0.5, 1, 60, 0.5, 0, 1));
+    obj.input(0).push(ev);
+    ev.release();
+    equals(log, [[0.5, 60, 0.5]]);
 });
 
 Deno.test('StageObject end-to-end with Sequencer, Distributor, and destroy() cache invalidation', () => {
@@ -110,8 +167,8 @@ Deno.test('StageObject end-to-end with Sequencer, Distributor, and destroy() cac
     const log       = [];
 
     class TestSynth extends StageObject {
-        constructor(t, ev) {
-            super(t, ['default', 'clock'], ['monitor'], null, ev);
+        constructor(t) {
+            super(t, undefined, ['default', 'clock'], ['monitor']);
         }
 
         start(time, pitch, gain) {
@@ -124,7 +181,7 @@ Deno.test('StageObject end-to-end with Sequencer, Distributor, and destroy() cac
         }
     }
 
-    const synth = new TestSynth(transport, events);
+    const synth = new TestSynth(transport);
     synth.id    = 7;
 
     const seq = Sequence.from({
@@ -134,7 +191,7 @@ Deno.test('StageObject end-to-end with Sequencer, Distributor, and destroy() cac
         ]
     });
 
-    const distributor = new Distributor(events, [synth]);
+    const distributor = new Distributor([synth]);
     const sequencer   = new Sequencer(transport, ids, events, seq, 7);
     sequencer.pipe(distributor);
     sequencer.start(0);

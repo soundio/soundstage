@@ -1,13 +1,13 @@
 
 import {
     assertEquals as equals,
-    assertStrictEquals as is,
-    assertThrows as throws
+    assertStrictEquals as is
 } from 'jsr:@std/assert@1';
 
 import { Consumer } from 'fn/stream/stream.js';
 import Sequence     from 'sequence/modules/sequence.js';
 import Events         from '../events.js';
+import Event          from '../events/event.js';
 import NoteIdentifier from '../events/note-identifier.js';
 import Sequencer    from '../sequencer.js';
 import Distributor  from '../distributor.js';
@@ -19,13 +19,12 @@ const transport = {
 };
 
 
-function mockTarget(id, events) {
+function mockTarget(id) {
     const received = [];
     const input = new Consumer();
-    input.push = (index) => {
-        const ev = events.at(index);
-        received.push([ev.constructor.name, ev.beat, ev.target, ev.number, ev.id]);
-        ev.release();
+    input.push = (ev) => {
+        const noteId = ev.events.u8[Event.BYTES * ev.index + 23];
+        received.push([ev.constructor.name, ev[0], ev.target, ev[2], noteId]);
     };
 
     let inputCalls = 0;
@@ -43,18 +42,19 @@ function mockTarget(id, events) {
     };
 }
 
+function send(distributor, events, idx) {
+    const ev = events.at(idx);
+    distributor.push(ev);
+    ev.release();
+}
 
-Deno.test('Distributor() requires an Events buffer', () => {
-    throws(() => new Distributor(), Error);
-    throws(() => new Distributor({}, []), Error);
-});
 
 Deno.test('Distributor routes Sequencer events by u16 target to stage (0) and objects', () => {
     const ids     = new NoteIdentifier();
     const events  = new Events();
-    const stage   = mockTarget(0, events);
-    const synth1  = mockTarget(1, events);
-    const synth2  = mockTarget(2, events);
+    const stage   = mockTarget(0);
+    const synth1  = mockTarget(1);
+    const synth2  = mockTarget(2);
     const objects = [synth1, synth2];
 
     const seq = Sequence.from({
@@ -69,7 +69,7 @@ Deno.test('Distributor routes Sequencer events by u16 target to stage (0) and ob
         ]
     });
 
-    const distributor = new Distributor(events, objects, stage);
+    const distributor = new Distributor(objects, stage);
     const sequencer   = new Sequencer(transport, ids, events, seq, 0);
     sequencer.pipe(distributor);
     sequencer.start(0);
@@ -103,13 +103,13 @@ Deno.test('Distributor routes Sequencer events by u16 target to stage (0) and ob
 Deno.test('Distributor self-invalidates destroyed targets and resolves recycled IDs', () => {
     const events  = new Events();
     const objects = [];
-    const oldObj  = mockTarget(3, events);
+    const oldObj  = mockTarget(3);
     objects.push(oldObj);
 
-    const distributor = new Distributor(events, objects);
+    const distributor = new Distributor(objects);
 
     // First event resolves and caches oldObj
-    distributor.push(events.writeStart(0, 3, 60, 0.5, 0, 1));
+    send(distributor, events, events.writeStart(0, 3, 60, 0.5, 0, 1));
     is(oldObj.received.length, 1);
 
     // Destroy oldObj (marks input status = 'done') and remove from objects
@@ -117,14 +117,14 @@ Deno.test('Distributor self-invalidates destroyed targets and resolves recycled 
     objects.length = 0;
 
     // Event for dead target is dropped cleanly (never pushed to oldObj)
-    distributor.push(events.writeStart(1, 3, 62, 0.5, 0, 2));
+    send(distributor, events, events.writeStart(1, 3, 62, 0.5, 0, 2));
     is(oldObj.received.length, 1);
 
     // New object created with recycled ID 3 is picked up automatically
-    const newObj = mockTarget(3, events);
+    const newObj = mockTarget(3);
     objects.push(newObj);
 
-    distributor.push(events.writeStart(2, 3, 64, 0.5, 0, 3));
+    send(distributor, events, events.writeStart(2, 3, 64, 0.5, 0, 3));
     is(oldObj.received.length, 1);
     equals(newObj.received, [
         ['StartEvent', 2, 3, 64, 3]
@@ -134,10 +134,10 @@ Deno.test('Distributor self-invalidates destroyed targets and resolves recycled 
 Deno.test('Distributor extends hot Consumer and survives upstream Sequencer.stop()', () => {
     const ids     = new NoteIdentifier();
     const events  = new Events();
-    const target1 = mockTarget(1, events);
+    const target1 = mockTarget(1);
     const objects = [target1];
 
-    const distributor = new Distributor(events, objects);
+    const distributor = new Distributor(objects);
     is(distributor instanceof Consumer, true);
     is(distributor.pipe, undefined);
 
@@ -169,9 +169,9 @@ Deno.test('Distributor extends hot Consumer and survives upstream Sequencer.stop
 Deno.test('Distributor guards against self-recursion when stage.input(0) === distributor', () => {
     const events = new Events();
     const stage  = { input() { return distributor; } };
-    const distributor = new Distributor(events, [], stage);
+    const distributor = new Distributor([], stage);
 
     // Must not stack overflow when target === 0
-    distributor.push(events.writeStart(0, 0, 60, 0.5, 0, 1));
+    send(distributor, events, events.writeStart(0, 0, 60, 0.5, 0, 1));
     is(distributor.status, undefined);
 });

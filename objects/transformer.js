@@ -76,8 +76,8 @@ function transformEvent(setting, previous, time, name, type, value1, value2) {
 /* Transformer */
 
 export default class Transformer extends StageObject {
-    // Remove class field declarations to avoid overwriting settings
-    constructor(transport, settings = {}) {
+    // Remove class field declarations to avoid overwriting data
+    constructor(transport, data = {}) {
         let t1 = 0;
         let v1 = 0;
 
@@ -116,7 +116,7 @@ export default class Transformer extends StageObject {
 
         const outputs = { size: 2 };
 
-        // extends StageObject
-        super(transport, inputs, outputs, assign({}, defaults, settings));
+        // Initialise StageObject with default settings merged with data
+        super(transport, assign({}, defaults, data), inputs, outputs);
     }
 }

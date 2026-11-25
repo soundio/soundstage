@@ -3,28 +3,28 @@
 Subtract1(context)
 **/
 
-import Graph from '../modules/graph.js';
-
-const define = Object.defineProperties;
-
-const graph = {
-    nodes: {
-        output: { type: 'wave-shaper', data: { curve: [-33, 31] }}
-    },
-
-    connections: [
-        'this', 'output'
-    ]
-};
-
 export default class Subtract1 extends GainNode {
+    #output;
+
     constructor(context) {
-        super(context, graph);
-        this.gain.value = 32;
+        super(context, { gain: 32 });
+
+        // Wire input (this GainNode) -> wave shaper subtracting 1
+        this.#output = new WaveShaperNode(context, { curve: new Float32Array([-33, 31]) });
+        AudioNode.prototype.connect.call(this, this.#output);
+    }
+
+    connect() {
+        return this.#output.connect.apply(this.#output, arguments);
+    }
+
+    disconnect() {
+        return this.#output.disconnect.apply(this.#output, arguments);
+    }
+
+    destroy() {
+        AudioNode.prototype.disconnect.call(this);
+        this.#output.disconnect();
+        return this;
     }
 }
-
-define(Subtract1.prototype, {
-    connect:    { value: Graph.prototype.connect },
-    disconnect: { value: Graph.prototype.disconnect }
-});

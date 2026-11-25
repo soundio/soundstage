@@ -20,13 +20,15 @@ It is unusual to create tones directly, but they are an essential component for
 defining voices for instruments.
 **/
 
-import Graph                from '../modules/graph.js';
-import Playable             from '../modules/playable.js';
+import Playable                          from '../modules/playable.js';
+import { connect }                       from '../modules/connect.js';
 import { attackAtTime, releaseAtTime60 } from '../modules/param.js';
-//import { assignSettingz__ } from '../modules/assign-settings.js';
 
-const assign = Object.assign;
-const define = Object.defineProperties;
+const define       = Object.defineProperties;
+
+// Duration in seconds of the anti-click fade scheduled when choking an active
+// tone before a stolen voice is reused.
+const FADEDURATION = 0.004;
 
 const defaults = {
     type:      'sine',
@@ -37,57 +39,56 @@ const defaults = {
     release:   0.06
 };
 
-const graph = {
-    nodes: {
-        osc:    { type: 'oscillator', data: { type: 'sine', frequency: 440, detune: 0 }},
-        output: { type: 'gain',       data: { gain: 0 }}
-    },
-    connections: ['osc', 'output'],
-    properties: {
-        /**
-        .type
-        A string. One of `'sine'`, `'square'`, `'sawtooth'` or `'triangle'`.
-        **/
-        type: 'osc.type',
+export default class Tone extends Playable {
+    #osc;
+    #output;
 
-        /**
-        .frequency
-        An AudioParam representing frequency in Hz.
-        **/
-        //frequency: 'osc.frequency',
+    constructor(context, settings = defaults) {
+        super(context);
 
-        /**
-        .detune
-        An AudioParam representing a deviation from frequency in cents.
-        **/
-        detune: 'osc.detune',
+        // Create oscillator -> output gain chain
+        const osc    = this.#osc    = new OscillatorNode(context, {
+            type:      settings.type      ?? defaults.type,
+            frequency: settings.frequency ?? defaults.frequency,
+            detune:    settings.detune    ?? defaults.detune
+        });
+        const output = this.#output = new GainNode(context, { gain: 0 });
+        connect(osc, output);
 
-        /**
-        .attack
-        **/
-        //attack:  { value: defaults.attack,  writable: true },
-
-        /**
-        .release
-        **/
-        //release: { value: defaults.release, writable: true }
-    }
-};
-
-export default class Tone extends Graph {
-    constructor(context, settings = defaults, transport) {
-        // Set up the node graph and define .context, .connect, .disconnect, .get
-        super(context, graph, transport);
+        // Expose oscillator detune AudioParam directly
+        define(this, {
+            detune: { value: osc.detune, enumerable: true }
+        });
 
         this.attack  = settings.attack  ?? defaults.attack;
         this.release = settings.release ?? defaults.release;
 
-        // Define .startTime and .stopTime
-        new Playable(context, this);
+        osc.start(context.currentTime);
+    }
 
-        // Set up
-        this.get('osc').start(context.currentTime);
-        Tone.reset(this, arguments);
+    get numberOfInputs()  { return 0; }
+    get numberOfOutputs() { return 1; }
+
+    /**
+    .type
+    A string. One of `'sine'`, `'square'`, `'sawtooth'` or `'triangle'`.
+    **/
+    get type()      { return this.#osc.type; }
+    set type(value) { this.#osc.type = value; }
+
+    connect() {
+        return this.#output.connect.apply(this.#output, arguments);
+    }
+
+    disconnect() {
+        return this.#output.disconnect.apply(this.#output, arguments);
+    }
+
+    destroy() {
+        this.#osc.stop();
+        this.#osc.disconnect();
+        this.#output.disconnect();
+        return this;
     }
 
     /**
@@ -95,9 +96,9 @@ export default class Tone extends Graph {
     Start the tone at `time`.
     **/
     start(time, frequency = 440, gain = 1) {
-        Playable.prototype.start.apply(this, arguments);
-        this.get('osc').frequency.setValueAtTime(frequency, this.startTime);
-        attackAtTime(this.get('output').gain, gain, this.attack, this.startTime);
+        super.start(time);
+        this.#osc.frequency.setValueAtTime(frequency, this.startTime);
+        attackAtTime(this.#output.gain, gain, this.attack, this.startTime);
         return this;
     }
 
@@ -105,16 +106,60 @@ export default class Tone extends Graph {
     .stop(time)
     Stop the tone at `time`.
     **/
-    stop(time) {
-        Playable.prototype.stop.apply(this, arguments);
-        this.stopTime = releaseAtTime60(this.get('output').gain, this.release, this.stopTime)
+    stop(time = this.context.currentTime) {
+        // Stopped before scheduled startTime: cancel cued start silently
+        if (time <= this.startTime) {
+            this.#osc.frequency.cancelScheduledValues(this.startTime);
+            this.#output.gain.cancelScheduledValues(this.startTime);
+            super.stop(this.startTime);
+            return this;
+        }
+
+        // Schedule release decay and update stopTime/status with tail end
+        const endTime = releaseAtTime60(this.#output.gain, this.release, time);
+        super.stop(endTime);
+        return this;
+    }
+
+    /**
+    .choke(time)
+    Silences the tone by `time` (with a short anti-click fade when room allows)
+    for clean voice stealing. Returns `this`.
+    **/
+    choke(time = this.context.currentTime) {
+        if (this.startTime === undefined) return this;
+
+        const now = this.context.currentTime;
+        const at  = time > now ? time : now;
+
+        // Existing release already ends by choke time: leave scheduled decay intact
+        if (this.stopTime !== undefined && this.stopTime <= at) return this;
+
+        // Choked before scheduled startTime: cancel cued frequency and attack
+        if (at <= this.startTime) {
+            this.#osc.frequency.cancelScheduledValues(this.startTime);
+            this.#output.gain.cancelScheduledValues(this.startTime);
+            super.stop(this.startTime);
+            return this;
+        }
+
+        // Choked mid-tone: ramp gain to 0 over FADEDURATION before `at` when room allows
+        const fadeStart = at - FADEDURATION;
+        if (fadeStart > now && fadeStart > this.startTime) {
+            this.#output.gain.cancelAndHoldAtTime(fadeStart);
+            this.#output.gain.linearRampToValueAtTime(0, at);
+        }
+        else {
+            this.#output.gain.cancelScheduledValues(at);
+            this.#output.gain.setValueAtTime(0, at);
+        }
+
+        super.stop(at);
         return this;
     }
 
     static reset(node, args) {
-        const settings = args[1];
         Playable.reset(node, args);
-        //assignSettingz__(node, assign({}, defaults, settings));
     }
 
     static config = {
@@ -125,7 +170,6 @@ export default class Tone extends Graph {
     }
 }
 
-// Mixin property definitions
 define(Tone.prototype, {
-    status: Object.getOwnPropertyDescriptor(Playable.prototype, 'status'),
+    type: { enumerable: true }
 });

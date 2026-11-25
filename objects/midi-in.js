@@ -67,19 +67,19 @@ function updateOutputs(outputs, port) {
 
 
 /**
-MIDIIn()
+MIDIIn(transport, data)
 **/
 
 export default class MIDIIn extends StageObject {
     #port;
     #portId;
 
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         const ports   = {};
         const inputs  = { size: 0 };
         const outputs = { size: 16, names };
 
-        super(transport, inputs, outputs, settings);
+        super(transport, data, inputs, outputs);
         define(this, { ports: { value: ports }});
 
         const MIDIPorts = new MIDIInputs();

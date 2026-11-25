@@ -1,5 +1,5 @@
 /**
-WaveShaper(transport, settings)
+WaveShaper(transport, data)
 Creates a waveshaper object with configurable distortion curves.
 **/
 
@@ -46,14 +46,14 @@ export default class WaveShaper extends NodeObject {
     #resolution;
     #coefficients;
 
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Pass the node to NodeObject constructor
-        super(transport, new WaveShaperNode(transport.context, settings));
+        super(transport, data, new WaveShaperNode(transport.context, data));
 
-        // Update from settings
-        this.#shape        = settings.shape        || WaveShaper.config.shape.default;
-        this.#resolution   = settings.resolution   || WaveShaper.config.resolution.default;
-        this.#coefficients = settings.coefficients || {};
+        // Update from data
+        this.#shape        = data.shape        || WaveShaper.config.shape.default;
+        this.#resolution   = data.resolution   || WaveShaper.config.resolution.default;
+        this.#coefficients = data.coefficients || {};
 
         // Initialize the waveshaper curve
         updateCurve(this.node, this.#shape, this.#resolution, this.#coefficients);
@@ -104,7 +104,7 @@ export default class WaveShaper extends NodeObject {
 
     static config = {
         shape:      { values: Object.keys(waveshapes), default: 'linear' },
-        resolution: { type: 'number', default: 4096, min: 2, max: 65536 },
+        resolution: { min: 2, max: 65536, default: 4096 },
         oversample: { values: ['none', '2x', '4x'], default: 'none' }
     };
 }

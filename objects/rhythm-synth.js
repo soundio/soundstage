@@ -40,8 +40,8 @@ function mergeEvents(events, incomes) {
 export default class RhythmSynth extends StageObject {
     #events;
 
-    constructor(transport, settings = {}) {
-        // extends StageNode super(id, inputs, outputs)
+    constructor(transport, data = {}) {
+        // Declare event input and output streams
         const inputs = {
             0: Stream.each(overload(get(1), {
                 // TODO
@@ -51,10 +51,10 @@ export default class RhythmSynth extends StageObject {
             size: 1
         };
         const outputs = { size: 1 };
-        super(transport, inputs, outputs);
+        super(transport, undefined, inputs, outputs);
 
-        this.duration = settings.duration || 1;
-        this.events   = settings.events;
+        this.duration = data.duration || 1;
+        this.events   = data.events;
 
         const output0 = this.output(0);
         let h = 0;

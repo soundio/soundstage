@@ -1,13 +1,9 @@
 
-import id       from 'fn/id.js';
-import Signal   from 'fn/signal.js';
-import Stream   from 'fn/stream.js';
 import Playable from './playable.js';
 import Times    from './transport/times.js';
 import Frames   from './transport/frames.js';
 import Sink     from '../nodes/sink.js';
-import { connect, disconnect }  from './connect.js';
-import { timeAtDomTime }        from './context.js';
+import { timeAtDomTime, domTimeAtTime } from './context.js';
 import { CURVES } from 'sequence/modules/event/curves.js';
 import { barAtBeat, beatAtBar } from './transport/meter.js';
 import {
@@ -20,13 +16,8 @@ import {
 } from './automation.js';
 
 
-const assign = Object.assign;
-const define = Object.defineProperties;
-const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-
 // Protect against accessing window.frames – a precaution for debugging
 const frames = null;
-
 const defaultMeterEvent = Object.freeze({ 0: 0, 1: 'meter', 2: 4, 3: 1 });
 
 
@@ -136,12 +127,21 @@ export default class Transport extends Playable {
     }
 
     /**
-    .timeAtDomTime(domTime = performance.now())
+    .timeAtDomTime(domTime)
     Converts a DOMHighResTimeStamp (`performance.now()` or `event.timeStamp`)
     to AudioContext output time, applying `config.latencyCompensationOffset`.
     **/
-    timeAtDomTime(domTime = performance.now()) {
+    timeAtDomTime(domTime) {
         return timeAtDomTime(this.context, domTime);
+    }
+
+    /**
+    .domTimeAtTime(time)
+    Converts an AudioContext output `time` to a DOMHighResTimeStamp
+    (`performance.now()` domain), accounting for `config.latencyCompensationOffset`.
+    **/
+    domTimeAtTime(time) {
+        return domTimeAtTime(this.context, time);
     }
 
     /**

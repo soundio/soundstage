@@ -3,7 +3,8 @@ ImpulseReverb(transport, settings)
 Creates a simple but effective synthetic impulse reverb.
 **/
 
-import GraphObject from '../modules/graph-object.js';
+import AudioObject from '../modules/audio-object.js';
+import { connect } from '../modules/connect.js';
 
 // Default parameters
 const DEFAULT_PARAMS = {
@@ -303,50 +304,57 @@ async function generateImpulseResponse(context, options) {
     return await offlineCtx.startRendering();
 }
 
-export default class ImpulseReverb extends GraphObject {
+export default class ImpulseReverb extends AudioObject {
+    #input;
     #convolver;
     #wet;
     #dry;
+    #output;
     #settings;
     #irBuffer;
-    
-    constructor(transport, settings = {}) {
-        // Set up a simple graph
-        const graph = {
-            nodes: {
-                input: { type: 'gain' },
-                dry: { type: 'gain' },
-                wet: { type: 'gain' },
-                reverb: { type: 'convolver' },
-                output: { type: 'gain' }
-            },
-            
-            connections: [
-                'input', 'dry',
-                'input', 'reverb',
-                'reverb', 'wet',
-                'dry', 'output',
-                'wet', 'output'
-            ]
-        };
-        
-        // Initialize graph - must call super() before accessing 'this'
-        super(transport, graph, 1, 1);
-        
-        // Now we can safely access 'this'
-        // Merge user settings with defaults
-        this.#settings = Object.assign({}, DEFAULT_PARAMS, settings);
-        
-        // Get references to nodes
-        this.#convolver = this.get('reverb');
-        this.#wet = this.get('wet');
-        this.#dry = this.get('dry');
-        
+
+    constructor(transport, data = {}) {
+        super(transport, undefined, 1, 1);
+
+        const { context } = transport;
+        const input     = this.#input     = new GainNode(context);
+        const dry       = this.#dry       = new GainNode(context);
+        const wet       = this.#wet       = new GainNode(context);
+        const convolver = this.#convolver = new ConvolverNode(context);
+        const output    = this.#output    = new GainNode(context);
+
+        // Wire parallel dry and wet convolver paths
+        connect(input, dry, output);
+        connect(input, convolver, wet, output);
+
+        // Merge user data with defaults
+        this.#settings = Object.assign({}, DEFAULT_PARAMS, data);
+
         // Set initial mix
         this.mix = this.#settings.mix;
-        
+
         // Generate the impulse response
         this.updateImpulseResponse();
+    }
+
+    /**
+    .get(name)
+    Exposes `'input'` and `'output'` gain buses.
+    **/
+    get(name) {
+        if (name === 'input')  return this.#input;
+        if (name === 'output') return this.#output;
+        return undefined;
+    }
+
+    destroy() {
+        super.destroy();
+        this.#input.disconnect();
+        this.#dry.disconnect();
+        this.#convolver.disconnect();
+        this.#wet.disconnect();
+        this.#output.disconnect();
+        return this;
     }
     
     get mix() {
@@ -440,52 +448,13 @@ export default class ImpulseReverb extends GraphObject {
     
     // Configuration for the mixer UI
     static config = {
-        mix: { 
-            min: 0, 
-            max: 1, 
-            default: DEFAULT_PARAMS.mix, 
-            type: 'float'
-        },
-        preDelay: { 
-            min: 0, 
-            max: 0.1, 
-            default: DEFAULT_PARAMS.preDelay, 
-            unit: 's', 
-            type: 'float'
-        },
-        decayTime: { 
-            min: 0.1, 
-            max: 10, 
-            default: DEFAULT_PARAMS.decayTime, 
-            unit: 's', 
-            type: 'float'
-        },
-        roomSize: { 
-            min: 0, 
-            max: 1, 
-            default: DEFAULT_PARAMS.roomSize, 
-            type: 'float'
-        },
-        damping: { 
-            min: 0, 
-            max: 1, 
-            default: DEFAULT_PARAMS.damping, 
-            type: 'float'
-        },
-        lowCut: { 
-            min: 20, 
-            max: 500, 
-            default: DEFAULT_PARAMS.lowCut, 
-            unit: 'Hz', 
-            law: 'log', 
-            type: 'float'
-        },
-        stereoWidth: { 
-            min: 0, 
-            max: 1, 
-            default: DEFAULT_PARAMS.stereoWidth, 
-            type: 'float'
-        }
+        mix:         { min: 0,   max: 1,   default: DEFAULT_PARAMS.mix },
+        preDelay:    { min: 0,   max: 0.1, default: DEFAULT_PARAMS.preDelay,  unit: 's' },
+        decayTime:   { min: 0.1, max: 10,  default: DEFAULT_PARAMS.decayTime, unit: 's' },
+        roomSize:    { min: 0,   max: 1,   default: DEFAULT_PARAMS.roomSize },
+        damping:     { min: 0,   max: 1,   default: DEFAULT_PARAMS.damping },
+        lowCut:      { min: 20,  max: 500, default: DEFAULT_PARAMS.lowCut,    unit: 'Hz', law: 'log' },
+        stereoWidth: { min: 0,   max: 1,   default: DEFAULT_PARAMS.stereoWidth }
     };
     
     // Presets

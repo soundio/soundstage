@@ -1,14 +1,14 @@
 /**
-StereoPanner(transport, settings)
+StereoPanner(transport, data)
 Creates a stereo panner node with configurable pan position.
 **/
 
 import NodeObject from '../modules/node-object.js';
 
 export default class StereoPanner extends NodeObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Create the StereoPannerNode and pass it to NodeObject constructor
-        super(transport, new StereoPannerNode(transport.context, settings));
+        super(transport, data, new StereoPannerNode(transport.context, data));
     }
 
     static config = {

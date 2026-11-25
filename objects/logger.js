@@ -7,13 +7,13 @@ import { log }     from '../modules/log.js';
 const define = Object.defineProperties;
 
 /**
-Logger()
+Logger(transport, data)
 A dummy object that logs method calls and event inputs.
 **/
 
 export default class Logger extends StageObject {
-    constructor(transport, settings) {
-        super(transport, {
+    constructor(transport, data) {
+        super(transport, undefined, {
             size: 1,
             0: Stream.each((event) => log('Logger', `#${ this.id } input`, event.toString()))
         }, 0);

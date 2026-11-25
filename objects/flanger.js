@@ -1,5 +1,5 @@
 /**
-Flanger(transport, settings)
+Flanger(transport, data)
 Creates a modulation delay effect, or 'flanger' with configurable parameters.
 **/
 
@@ -8,14 +8,14 @@ import FlangerNode from '../nodes/flanger.js';
 import OscillatorObject from './oscillator.js';
 
 export default class Flanger extends NodeObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Create the FlangerNode and pass it to NodeObject constructor
-        const node = new FlangerNode(transport.context, settings, transport);
-        super(transport, node);
+        const node = new FlangerNode(transport.context, data, transport);
+        super(transport, data, node);
     }
 
     get waveform() {
-        return this.node.get('osc').type;
+        return this.node.type;
     }
 
     set waveform(name) {
@@ -23,7 +23,7 @@ export default class Flanger extends NodeObject {
             throw new Error(`Flanger waveform "${ name }" not a valid oscillator type`);
         }
 
-        this.node.get('osc').type = name;
+        this.node.type = name;
     }
 
     static config = {

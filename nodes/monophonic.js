@@ -1,165 +1,207 @@
 
 /**
-Monophonic(context, settings)
+Monophonic(context, data)
 
 ```
 const voice = new Monophonic(context, {
-    nodes: [...],
-    connections: [...],
-    commands: [{
-        target: 'node-id',
-        data: {
-            property: [transforms...]
-        }
-    }],
-    properties: {...},
-    output: 'id'
+    nodes: { ... },
+    connections: [ ... ]
 });
 ```
 
 A voice is an arbitrary graph of nodes used as a monophonic sound generator.
-Monophonics are normally created and started on the fly by a polyphonic Instrument,
-but may also be used directly as a monophonic source.
+Monophonics are normally created and started on the fly by a polyphonic
+instrument, but may also be used directly as a monophonic source.
 **/
 
-import clamp       from 'fn/clamp.js';
-import get         from 'fn/get.js';
-import overload    from 'fn/overload.js';
-import denormalise from 'fn/denormalise.js';
-import toType      from 'fn/to-type.js';
-import { floatToFrequency, toNoteNumber } from 'midi/note.js';
-import Graph       from '../modules/graph-2.js';
-import Playable    from '../modules/playable.js';
-import { create }  from '../modules/nodes.js';
-import parseFrequency from '../modules/parse/parse-frequency.js';
-import { t60 }     from '../modules/constants.js';
+import Graph    from '../modules/graph.js';
+import Playable from '../modules/playable.js';
 
 
 const assign = Object.assign;
 const define = Object.defineProperties;
-const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-const frequencyC4 = floatToFrequency(60, 440);
 
-const graph = {
-    nodes: {
-        pitch:      { type: 'constant', data: { offset: 0 } },
-        detune:     { type: 'gain',     data: { gain: 100 } },
-        modulation: { type: 'constant', data: { offset: 0 } },
-        output:     { type: 'gain',     data: { gain: 1 } }
-    }
+// Optional passive summing buses created only when referenced by voice connections
+const shellNodes = {
+    detune:     { type: 'gain', data: { gain: 1, channelCount: 1 } },
+    modulation: { type: 'gain', data: { gain: 1, channelCount: 1 } },
+    output:     { type: 'gain', data: { gain: 1 } }
 };
+
+function usesBus(connections, name) {
+    if (!connections) return false;
+    for (let i = 0; i < connections.length; i++) {
+        const chain = connections[i];
+        for (let j = 0; j < chain.length; j++) {
+            const item = chain[j];
+            if (item === name || (typeof item === 'string' && item.startsWith(name + '.'))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 export const defaults = {
     nodes: {
-        source1:   { type: 'sample',        data: { }, play: 'startstop' },
-        envelope1: { type: 'envelope',      data: {
-            attack:  [
-                // Ramp to 1 in 0.4ms
-                [0,     'target', Math.E / (Math.E - 1), 0.0004],
-                [0.0004, 'step',   1]
-            ],
-
-            release: [
-                // Ramp to -60dB in 600ms
-                [0, 'target', 0, 0.6 / t60]
-            ]
-        }, play: 'startstop' },
-        gain1:     { type: 'gain',          data: { gain: 0 }},
-        pan1:      { type: 'stereo-panner', data: { pan: 0 }},
-        output1:   { type: 'gain',          data: { gain: 1 }}
+        source: { type: 'sample', data: {} }
     },
 
     connections: [
-        'source1',   'gain1',
-        'envelope1', 'gain1.gain',
-        'gain1',     'pan1',
-        'pan1',      'output1',
-        'output1',   'output',
-        'detune',    'source1.detune',
-        'pitch',     'detune'
+        ['source', 'output'],
+        ['detune', 'source.detune']
     ]
 };
 
 
 export default class Monophonic extends Graph {
-    #commands;
+    #playables = [];
 
-    constructor(context, settings = defaults, transport) {
-        //const privates = Privates(this);
-        super(context, graph, transport);
-        // Mix in playable
+    constructor(context, data = defaults) {
+        // Always include output; only allocate detune/modulation buses if voice connections use them
+        const nodes = assign({}, data.nodes);
+        if (usesBus(data.connections, 'detune'))     nodes.detune     = shellNodes.detune;
+        if (usesBus(data.connections, 'modulation')) nodes.modulation = shellNodes.modulation;
+        nodes.output = shellNodes.output;
+
+        super(context, {
+            nodes,
+            connections: data.connections
+        });
+
+        // Mix in Playable (.context, .startTime, .stopTime, .status)
         new Playable(context, this);
 
-        this.get('pitch').start(context.currentTime);
-        this.get('modulation').start(context.currentTime);
+        // Expose only the passive summing buses this voice actually uses
+        this.detune     = Graph.get(this, 'detune');
+        this.modulation = Graph.get(this, 'modulation');
 
-        this.pitch      = this.get('pitch').offset;
-        this.modulation = this.get('modulation').offset;
-
-        this.graph = new Graph(context, settings);
-        this.graph.connect(this.get('output'));
-
-        // Inherited from > Graph > Playable
-        Monophonic.reset(this, arguments);
+        // Collect Playable child nodes from voice definition for start/stop delegation
+        if (data.nodes) {
+            for (const id in data.nodes) {
+                if (id in shellNodes) {
+                    if (globalThis.DEBUG) console.warn('Monophonic voice node id "' + id + '" is reserved');
+                    continue;
+                }
+                const node = Graph.get(this, id);
+                if (node instanceof Playable) this.#playables.push(node);
+            }
+        }
     }
 
     /**
-    .start(time, note, velocity)
-
-    Starts nodes defined in `.commands`.
-
-    Where `note` is a number it is assumed to be a MIDI note number, otherwise note
-    names in the form 'C3' or 'Ab8' are converted to frequencies before being
-    transformed and set on properties of nodes in the graph (according to
-    transforms in their `.commands` settings).
-
-    Similarly, velocity is transformed and set on properties of nodes (according
-    to transforms in their `.commands` settings).
-
-    Returns this.
+    .get(id)
+    Returns a node from the voice graph by its `id`.
     **/
+    get(id) {
+        return Graph.get(this, id);
+    }
 
-    start(time, note = 49, gain = 1) {
-        super.start(time, note, gain);
+    /**
+    .start(time, note = 60, gain = 1, offset = 0)
+    Starts all `Playable` nodes in the voice graph at `time`. Returns `this`.
+    **/
+    start(time, note = 60, gain = 1, offset = 0) {
+        // Update .startTime and invalidate .status
+        Playable.prototype.start.call(this, time);
 
-        // Frequency of note
-        const frequency = parseFrequency(note);
-        this.graph.start(this.startTime, note, gain);
+        // Delegate start to every Playable child node in the voice graph
+        const playables = this.#playables;
+        for (let i = 0; i < playables.length; i++) {
+            playables[i].start(this.startTime, note, gain, offset);
+        }
 
-        // Quick out
         return this;
     }
 
     /**
     .stop(time)
-
-    Stops nodes defined in `.commands`.
-
-    Note that where there are nodes such as envelopes in the graph,
-    `voice.stopTime` may not be equal `time` after calling `.stop()`.
-    Envelopes have a release tail – they stop some time <i>after</i> they are
-    told to, and this is reflected in the `.stopTime` of the voice.
-
-    Returns the voice.
+    Stops all `Playable` nodes in the voice graph and advances `.stopTime` to
+    cover the longest child release tail. When `time <= .startTime`, forwards
+    the unclamped time so cued children cancel silently without a release tail.
+    Returns `this`.
     **/
+    stop(time = this.context.currentTime) {
+        // Ignore late stop when voice was already choked or stopped at an earlier time
+        if (this.stopTime !== undefined && time >= this.stopTime) return this;
 
-    stop(time, note = 49, gain = 1) {
-        super.stop(time, note, gain);
+        // Forward unclamped time so cued children can cancel when time <= startTime
+        const playables = this.#playables;
 
-        // Frequency of note
-        const frequency = parseFrequency(note);
-        this.graph.stop(this.stopTime, note, gain);
-        this.stopTime = this.graph.stopTime;
+        // Let stopTime wait for the release tail of notes
+        let stopTime = time > this.startTime ?
+            time :
+            this.startTime ;
 
-        // Quick out
+        for (let i = 0; i < playables.length; i++) {
+            const node = playables[i];
+            // Stop the note at time
+            node.stop(time);
+            // Track end of release with stopTime
+            if (node.stopTime > stopTime) stopTime = node.stopTime;
+        }
+
+        // Update .stopTime and StatusSignal once with the full release tail end
+        Playable.prototype.stop.call(this, stopTime);
         return this;
     }
 
+    /**
+    .choke(time)
+    Silences all `Playable` child nodes by `time` (using a short anti-click fade
+    when room allows) so this voice can be stolen and reused without overlapping
+    sources. Returns `this`.
+    **/
+    choke(time = this.context.currentTime) {
+        if (this.startTime === undefined) return this;
+
+        const now = this.context.currentTime;
+        const at  = time > now ? time : now;
+
+        // Already scheduled to end by choke time: leave existing release intact
+        if (this.stopTime !== undefined && this.stopTime <= at) return this;
+
+        // Delegate choke to each Playable child (falling back to .stop() for custom nodes)
+        const playables = this.#playables;
+        for (let i = 0; i < playables.length; i++) {
+            const node = playables[i];
+            if (typeof node.choke === 'function') node.choke(at);
+            else if (node.status !== 'idle')      node.stop(at);
+        }
+
+        // Record choked stopTime (clamped to startTime when cancelled before onset)
+        const stopTime = at > this.startTime ? at : this.startTime;
+        Playable.prototype.stop.call(this, stopTime);
+        return this;
+    }
+
+    destroy() {
+        this.#playables.length = 0;
+        return super.destroy();
+    }
+
+    /**
+    Monophonic.reset(node)
+    Resets a pooled voice and its `Playable` child nodes back to idle state.
+    **/
+    static reset(node) {
+        Playable.reset(node);
+
+        // Reset each Playable child node so pooled reuse starts clean
+        const playables = node.#playables;
+        for (let i = 0; i < playables.length; i++) {
+            Playable.reset(playables[i]);
+        }
+
+        return node;
+    }
+
     static isIdle(node) {
-        return node.startTime !== undefined && node.context.currentTime > node.stopTime;
+        return node.startTime !== undefined
+            && (node.stopTime <= node.startTime || node.context.currentTime > node.stopTime);
     }
 }
 
 define(Monophonic.prototype, {
-    status: Object.getOwnPropertyDescriptor(Playable.prototype, 'status'),
+    status: Object.getOwnPropertyDescriptor(Playable.prototype, 'status')
 });

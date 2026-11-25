@@ -5,6 +5,7 @@ import {
     assertThrows as throws
 } from 'jsr:@std/assert@1';
 
+import { TYPES }       from 'sequence/modules/event/types.js';
 import { packAddress } from 'sequence/modules/event/address.js';
 import Events          from '../events.js';
 import NoteIdentifier  from './note-identifier.js';
@@ -61,60 +62,78 @@ Deno.test('Events.at() ControlEvent read and write-through', () => {
 
     const control = events.at(0);
     is(control instanceof ControlEvent, true);
+    is(control[0], 1.5);
+    is(control[1], TYPES.control);
+    is(control[2], packAddress(7, 1));
+    is(control[3], 0.5);
+    is(control[4], 0.25);
+    is(control.type, 'control');
     is(control.beat, 1.5);
     is(control.target, 2);
-    is(control.address, packAddress(7, 1));
-    is(control.param, 'gain');
+    is(control.address, 'gain.linear');
+    is(control.name, 'gain');
     is(control.curve, 'linear');
     is(control.value, 0.5);
-    is(control.duration, 0.25);
+    // Interpreted .duration is 0 for linear ramps while [4] holds the raw slot
+    is(control.duration, 0);
+    equals([...control], [1.5, TYPES.control, packAddress(7, 1), 0.5, 0.25]);
+    equals(control.toJSON(), [1.5, TYPES.control, packAddress(7, 1), 0.5, 0.25]);
 
-    // Mutate through view and confirm buffer updates
-    control.beat     = 3.25;
+    // Mutate through view (both numeric and string accessors) and confirm buffer updates
+    control[0]       = 3.25;
     control.target   = 9;
-    control.address  = packAddress(74, 2);
-    control.value    = 880;
-    control.duration = 0.75;
+    control.address  = 'frequency.exponential';
+    control[3]       = 880;
+    control[4]       = 0.75;
     control.release();
 
     const again = events.at(0);
     is(again, control);
     is(again.beat, 3.25);
     is(again.target, 9);
-    is(again.param, 'frequency');
+    is(again[2], packAddress(74, 2));
+    is(again.address, 'frequency.exponential');
+    is(again.name, 'frequency');
     is(again.curve, 'exponential');
     is(again.value, 880);
-    is(again.duration, 0.75);
+    is(again[4], 0.75);
 
-    // Set by string name and by numeric id
-    again.param = 'cutoff';
+    // Set by string name and by numeric id; .duration reflects [4] on target curves
+    again.name  = 'cutoff';
     again.curve = 'target';
-    is(again.param, 'cutoff');
+    is(again.name, 'cutoff');
     is(again.curve, 'target');
-    is(again.address, packAddress(160, 3));
+    is(again.address, 'cutoff.target');
+    is(again[2], packAddress(160, 3));
+    is(again.duration, 0.75);
+    is(again.toString(), '3.2500 control cutoff.target 880 0.75');
 
-    again.param = 10;
+    again.name  = 10;
     again.curve = 5;
-    is(again.param, 'pan');
+    is(again.name, 'pan');
     is(again.curve, 'hold');
+    is(again.address, 'pan.hold');
+    is(again.toString(), '3.2500 control pan.hold');
 
     // Boundary and out-of-range guards
-    again.param = 1;
-    again.param = 4079;
+    again.name  = 1;
+    again.name  = 4079;
     again.curve = 0;
     again.curve = 6;
-    throws(() => { again.param = 'notAParam'; }, Error);
+    throws(() => { again.name = 'notAParam'; }, Error);
     throws(() => { again.curve = 'notACurve'; }, Error);
-    throws(() => { again.param = 0; }, RangeError);
-    throws(() => { again.param = 4080; }, RangeError);
-    throws(() => { again.param = -1; }, RangeError);
-    throws(() => { again.param = NaN; }, RangeError);
+    throws(() => { again.name = 0; }, RangeError);
+    throws(() => { again.name = 4080; }, RangeError);
+    throws(() => { again.name = -1; }, RangeError);
+    throws(() => { again.name = NaN; }, RangeError);
     throws(() => { again.curve = -1; }, RangeError);
     throws(() => { again.curve = 7; }, RangeError);
     throws(() => { again.curve = 16; }, RangeError);
+    throws(() => { again[2] = 9; }, RangeError);
     throws(() => { again.address = 9; }, RangeError);
-    again.address = 0xFF00;
-    is(again.address, 0xFF00);
+    again[2] = 0xFF00;
+    is(again[2], 0xFF00);
+    is(again[1], TYPES.control);
     is(again.type, 'control');
 
     again.release();
@@ -122,50 +141,71 @@ Deno.test('Events.at() ControlEvent read and write-through', () => {
 
 Deno.test('Events.at() StartEvent, StopEvent, ChordEvent dispatch', () => {
     const events = new Events(4, 16);
-    events.writeStart(1.0, 3, 60, 0.5);
-    events.writeStop(2.0,  3, 60, 0);
+    events.writeStart(1.0, 3, 60, 0.5, 0, 42);
+    events.writeStop(2.0,  3, 60, 0,   0, 42);
     events.writeChord(4.0, 1, 0, 2183170082, 2);
 
     const start = events.at(0);
     is(start instanceof StartEvent, true);
+    is(start[0], 1.0);
+    is(start[1], TYPES.start);
+    is(start[2], 60);
+    is(start[3], 0.5);
     is(start.type, 'start');
     is(start.beat, 1.0);
     is(start.target, 3);
     is(start.number, 60);
-    is(start.gain, 0.5);
-    start.attrs = 0x1234;
-    start.id    = 42;
+    is(start.gain, '-6.0206dB');
+    // Note id is internal to buffer, not exposed on StartEvent
+    is('id' in start, false);
+    is(start.events.u8[Event.BYTES * start.index + 23], 42);
+    start[4] = 0x1234;
+    is(start[4], 0x1234);
     is(start.attrs, 0x1234);
-    is(start.id, 42);
     is(start.pitch, 'C4');
     start.pitch = 'D4';
+    is(start[2], 62);
     is(start.number, 62);
-    is(start.toJSON()[0], 1.0);
-    is(start.toJSON()[4], 0x1234);
-    is(start.toString(), '1.0000 start  D4 0.5');
+    start.gain = '0dB';
+    is(start[3], 1);
+    is(start.gain, '0dB');
+    equals(start.toJSON(), [1.0, TYPES.start, 62, 1, 0x1234]);
+    equals([...start], [1.0, TYPES.start, 62, 1, 0x1234]);
+    is(start.toString(), '1.0000 start  D4 0dB');
 
     const stop = events.at(1);
     is(stop instanceof StopEvent, true);
+    is(stop[1], TYPES.stop);
     is(stop.type, 'stop');
-    is(stop.beat, 2.0);
-    is(stop.number, 60);
-    is(stop.toJSON()[0], 2.0);
-    is(stop.toString(), '2.0000 stop   C4 0');
+    is(stop[0], 2.0);
+    is(stop[2], 60);
+    is(stop[3], 0);
+    is('id' in stop, false);
+    equals(stop.toJSON(), [2.0, TYPES.stop, 60, 0, 0]);
+    is(stop.toString(), '2.0000 stop   C4 -InfinitydB');
 
     const chord = events.at(2);
     is(chord instanceof ChordEvent, true);
+    is(chord[0], 4.0);
+    is(chord[1], TYPES.chord);
+    is(chord[2], 0);
+    is(chord[3], 2183170082);
+    is(chord[4], 2);
     is(chord.type, 'chord');
     is(chord.beat, 4.0);
-    is(chord.number, 0);
     is(chord.root, 'C');
-    is(chord.hsid, 2183170082);
+    is(chord.extension, '');
+    is('hsid' in chord, false);
     is(chord.duration, 2);
     is(chord.spell(), 'C');
-    is(chord.toJSON()[0], 4.0);
-    is(chord.toJSON()[4], 2);
+    equals(chord.toJSON(), [4.0, TYPES.chord, 0, 2183170082, 2]);
     is(chord.toString(), '4.0000 chord C 2');
-    chord.root = 'E♭';
-    is(chord.number, 3);
+    chord.root      = 'E♭';
+    chord.extension = '-7';
+    is(chord[2], 3);
+    is(chord.extension, '-7');
+    chord.transpose(2);
+    is(chord[2], 5);
 
     events.release();
 });
@@ -219,12 +259,12 @@ Deno.test('Events.copy() appends with resize, overwrites in place, and guards bo
     is(events.bufferSize, 4);
 
     const view = events.at(2);
-    is(view.beat, 1.0);
+    is(view[0], 1.0);
     is(view.target, 1);
-    is(view.number, 60);
-    is(view.gain, 0.5);
-    is(view.attrs, 0x1234);
-    is(view.id, 7);
+    is(view[2], 60);
+    is(view[3], 0.5);
+    is(view[4], 0x1234);
+    is(view.events.u8[Event.BYTES * view.index + 23], 7);
     view.release();
 
     // Explicit targetIndex overwrites in place (compaction pattern)
@@ -260,12 +300,12 @@ Deno.test('Events.copyFrom() copies across buffers with resize, overwrite, and b
 
     const view = dst.at(0);
     is(view instanceof StopEvent, true);
-    is(view.beat, 2.5);
+    is(view[0], 2.5);
     is(view.target, 4);
-    is(view.number, 67);
-    is(view.gain, 0.25);
-    is(view.attrs, 0xABCD);
-    is(view.id, 19);
+    is(view[2], 67);
+    is(view[3], 0.25);
+    is(view[4], 0xABCD);
+    is(view.events.u8[Event.BYTES * view.index + 23], 19);
     view.release();
 
     // Overwrite existing slot in dst

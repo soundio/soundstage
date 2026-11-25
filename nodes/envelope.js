@@ -25,15 +25,16 @@ you have expensive speakers attached. They are capable of producing DC signal.
 </p>
 **/
 
-import Graph    from '../modules/graph.js';
-import Playable from '../modules/playable.js';
-import { t60 }  from '../modules/constants.js';
+import Playable    from '../modules/playable.js';
+import { connect } from '../modules/connect.js';
+import { t60 }     from '../modules/constants.js';
 import { schedule } from '../modules/param.js';
-//import config from '../config.js';
-//import { assignSettingz__ } from '../modules/assign-settings.js';
 
-const assign = Object.assign;
-const define = Object.defineProperties;
+const define       = Object.defineProperties;
+
+// Duration in seconds of the anti-click fade scheduled when choking an active
+// envelope before a stolen voice is reused.
+const FADEDURATION = 0.004;
 
 const properties = {
     /** .attack
@@ -80,7 +81,7 @@ const defaults = {
     attack:  [
         // Ramp to 1 in 18ms
         [0,     'target', Math.E / (Math.E - 1), 0.018],
-        [0.018, 'step',   1]
+        [0.018, 'set',    1]
     ],
     release: [
         // Ramp to -60dB in 120ms
@@ -91,36 +92,42 @@ const defaults = {
     rate:    1
 };
 
-const graph = {
-    nodes: {
-        constant: { type: 'constant', data: { offset: 0 } },
-        output:   { type: 'gain', data: { gain: 1, numberOfChannels: 1 } }
-    },
-
-    connections: ['constant', 'output']
-};
-
-export default class Envelope extends Graph {
+export default class Envelope extends Playable {
+    #constant;
     #output;
 
     constructor(context, settings = defaults) {
-        // Set up the node graph and define .context, .connect, .disconnect, .get
-        super(context, graph);
-        // Mix in playable
-        new Playable(context, this);
+        super(context);
+
+        // Create DC constant -> output gain chain
+        const constant = this.#constant = new ConstantSourceNode(context, { offset: 0 });
+        const output   = this.#output   = new GainNode(context, { gain: 1, channelCount: 1 });
+        connect(constant, output);
 
         this.attack  = settings.attack  ?? defaults.attack.slice();
         this.release = settings.release ?? defaults.release.slice();
-        this.gain = 1;
-        this.rate = 1;
+        this.gain    = settings.gain    ?? defaults.gain;
+        this.rate    = settings.rate    ?? defaults.rate;
 
-        this.get('constant').start(context.currentTime);
+        constant.start(context.currentTime);
+    }
 
-        // Properties
-        //define(this, properties);
+    get numberOfInputs()  { return 0; }
+    get numberOfOutputs() { return 1; }
 
-        // Set properties and params
-        //assignSettingz__(this, assign({}, defaults, settings));
+    connect() {
+        return this.#output.connect.apply(this.#output, arguments);
+    }
+
+    disconnect() {
+        return this.#output.disconnect.apply(this.#output, arguments);
+    }
+
+    destroy() {
+        this.#constant.stop();
+        this.#constant.disconnect();
+        this.#output.disconnect();
+        return this;
     }
 
     /**
@@ -130,14 +137,14 @@ export default class Envelope extends Graph {
     **/
     start(time) {
         // Update this.startTime
-        Playable.prototype.start.apply(this, arguments);
+        super.start(time);
 
         if (!this.attack || this.attack.length === 0) return this;
 
         // Reset offset, used for attack, to 0, and output gain, used for
         // release phase, to 1
-        const c = this.get('constant');
-        const o = this.get('output');
+        const c = this.#constant;
+        const o = this.#output;
 
         c.offset.setValueAtTime(0, this.startTime);
         o.gain.setValueAtTime(1, this.startTime);
@@ -152,21 +159,72 @@ export default class Envelope extends Graph {
     Stop playback of envelope at `time`.
     Returns envelope.
     **/
-    stop(time) {
-        // Update this.stopTime
-        Playable.prototype.stop.apply(this, arguments);
+    stop(time = this.context.currentTime) {
+        const c = this.#constant;
+        const o = this.#output;
 
-        if (!this.release || this.release.length === 0) return this;
+        // Stopped before scheduled startTime: cancel cued attack/gain silently
+        if (time <= this.startTime) {
+            c.offset.cancelScheduledValues(this.startTime);
+            o.gain.cancelScheduledValues(this.startTime);
+            super.stop(this.startTime);
+            return this;
+        }
 
-        // Stop further attack automation
-        const c = this.get('constant');
-        const o = this.get('output');
+        if (!this.release || this.release.length === 0) {
+            super.stop(time);
+            return this;
+        }
 
-        // Arrest attack phase (or should we allow it to continue? Good question.)
-        c.offset.cancelAndHoldAtTime(this.stopTime);
+        // Arrest attack phase at stop time
+        c.offset.cancelAndHoldAtTime(time);
 
-        // Cue release phase on gain, update stopTime to include release tail
-        this.stopTime = schedule(o.gain, this.stopTime, this.release, this.rate, 1);
+        // Cue release phase on gain and update stopTime/status to include release tail
+        const endTime = schedule(o.gain, time, this.release, this.rate, 1);
+        super.stop(endTime);
+        return this;
+    }
+
+    /**
+    .choke(time)
+    Silences the envelope by `time` (using a short anti-click fade when room
+    allows) for clean voice stealing. Returns `this`.
+    **/
+    choke(time = this.context.currentTime) {
+        if (this.startTime === undefined) return this;
+
+        const now = this.context.currentTime;
+        const at  = time > now ? time : now;
+
+        // Existing release already ends by choke time: nothing to cut
+        if (this.stopTime !== undefined && this.stopTime <= at) return this;
+
+        const c = this.#constant;
+        const o = this.#output;
+
+        // Choked before scheduled startTime: cancel cued attack/gain cleanly
+        if (at <= this.startTime) {
+            c.offset.cancelScheduledValues(this.startTime);
+            o.gain.cancelScheduledValues(this.startTime);
+            super.stop(this.startTime);
+            return this;
+        }
+
+        // Choked mid-envelope: fade output gain to 0 by `at` when room allows
+        const fadeStart = at - FADEDURATION;
+        if (fadeStart > now && fadeStart > this.startTime) {
+            c.offset.cancelAndHoldAtTime(fadeStart);
+            o.gain.cancelAndHoldAtTime(fadeStart);
+            o.gain.linearRampToValueAtTime(0, at);
+        }
+        else {
+            c.offset.cancelScheduledValues(at);
+            c.offset.setValueAtTime(0, at);
+            o.gain.cancelScheduledValues(at);
+            o.gain.setValueAtTime(0, at);
+        }
+
+        super.stop(at);
         return this;
     }
 
@@ -177,8 +235,3 @@ export default class Envelope extends Graph {
         release: { display: 'envelope' }
     }
 }
-
-// Mixin property definitions
-define(Envelope.prototype, {
-    status: Object.getOwnPropertyDescriptor(Playable.prototype, 'status'),
-});

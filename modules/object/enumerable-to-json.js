@@ -25,6 +25,21 @@ const blacklist = {
     port: true
 };
 
+function toValue(value) {
+    // Pass primitives and null through untouched
+    if (!value || typeof value !== 'object') return value;
+    // Honour custom toJSON() on nested StageObjects, Events, etc.
+    if (value.toJSON) return value.toJSON();
+    // Unwrap AudioParam to its current scalar value
+    if (isAudioParamLike(value)) return value.value;
+    // Convert typed arrays to plain arrays
+    if (value instanceof Float32Array || value instanceof Float64Array) return Array.from(value);
+    // Recursively map arrays and array-likes element-by-element
+    if ('length' in value) return Array.from(value, toValue);
+    // Fallback to plain object enumerable serialization
+    return enumerableToJSON(value);
+}
+
 export default function enumerableToJSON(object) {
     const json = {};
 
@@ -43,18 +58,7 @@ export default function enumerableToJSON(object) {
         if (globalThis.AudioBuffer && value instanceof AudioBuffer) continue;
 
         // Transfer value to json
-        json[name] =
-            value && type === 'object' ?
-                value.toJSON ? value.toJSON() :
-                isAudioParamLike(value) ? value.value :
-                // Turn typed arrays into arrays
-                value instanceof Float32Array ? Array.from(value) :
-                value instanceof Float64Array ? Array.from(value) :
-                // Treat anything with .length as an array
-                'length' in value ? Array.from(value, enumerableToJSON) :
-                // Iteratively enumerableToJSON other jsons
-                enumerableToJSON(value) :
-            value ;
+        json[name] = toValue(value);
     }
 
     return json;

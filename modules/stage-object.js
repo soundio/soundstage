@@ -14,9 +14,9 @@ import { isAudioParamLike, isAudioParam } from './param.js';
 const define = Object.defineProperties;
 
 
-function createInOut(object, id, isInput, events) {
+function createInOut(object, id, isInput) {
     return isInput && id === 0 ?
-        new DefaultInput(object.transport && object.transport.context, events, object) :
+        new DefaultInput(object.transport && object.transport.context, object) :
         new Stream() ;
 }
 
@@ -26,13 +26,13 @@ function registerInOutStream(object, map, id, stream) {
     map.set(id, stream);
 }
 
-function initInOuts(object, map, spec, isInput, events) {
+function initInOuts(object, map, spec, isInput) {
     if (!spec) return;
 
     if (typeof spec === 'number') {
         const count = spec > 256 ? 256 : spec;
         for (let id = 0; id < count; id++) {
-            registerInOutStream(object, map, id, createInOut(object, id, isInput, events));
+            registerInOutStream(object, map, id, createInOut(object, id, isInput));
         }
         return;
     }
@@ -40,7 +40,7 @@ function initInOuts(object, map, spec, isInput, events) {
     if (Array.isArray(spec)) {
         for (let i = 0; i < spec.length; i++) {
             const id = toInOutNumber(spec[i]);
-            registerInOutStream(object, map, id, createInOut(object, id, isInput, events));
+            registerInOutStream(object, map, id, createInOut(object, id, isInput));
         }
         return;
     }
@@ -53,7 +53,7 @@ function initInOuts(object, map, spec, isInput, events) {
 
             const id     = toInOutNumber(key);
             const stream = value === true ?
-                createInOut(object, id, isInput, events) :
+                createInOut(object, id, isInput) :
                 value ;
 
             registerInOutStream(object, map, id, stream);
@@ -63,7 +63,7 @@ function initInOuts(object, map, spec, isInput, events) {
 
 
 /**
-StageObject(transport, inputs = 1, outputs = 1, settings, events)
+StageObject(transport, data, inputs = 1, outputs = 1)
 
 Base class for objects in a Soundstage graph. Event inputs and outputs are
 declared explicitly and addressed by 1-byte IO number or registered name
@@ -81,7 +81,7 @@ export default class StageObject {
     #outputs = new Map();
     #parameters;
 
-    constructor(transport, inputs = 1, outputs = 1, settings, events) {
+    constructor(transport, data, inputs = 1, outputs = 1) {
         define(this, {
             // Define type as an immutable property
             type: { value: toDashCase(this.constructor.name), enumerable: true },
@@ -92,11 +92,12 @@ export default class StageObject {
             transport: { value: transport, configurable: true }
         });
 
-        initInOuts(this, this.#inputs,  inputs,  true,  events);
-        initInOuts(this, this.#outputs, outputs, false, events);
+        // Declare event input and output streams
+        initInOuts(this, this.#inputs,  inputs,  true);
+        initInOuts(this, this.#outputs, outputs, false);
 
-        // Apply settings
-        if (settings) StageObject.assign(this, settings);
+        // Apply initial data
+        if (data) StageObject.assign(this, data);
     }
 
     /**
@@ -194,15 +195,15 @@ export default class StageObject {
         return object.#outputs;
     }
 
-    static assign(object, settings) {
+    static assign(object, data) {
         let name;
-        for (name in settings) {
+        for (name in data) {
             if (name === 'id' || name === 'type' || name === 'style') continue;
             if (name === 'data') throw new Error('ASSIGNING DATA');
             try {
                 // If object[name] is an AudioParam
                 if (isAudioParam(object[name])) {
-                    object[name].value = settings[name];
+                    object[name].value = data[name];
 
                     // If object is a proxy clearly we expect the change to be
                     // observed, so invalidate the signal where there is one.
@@ -211,18 +212,17 @@ export default class StageObject {
                         object[name].signal.invalidateUntil();
                     }
                 }
-                // If object[name] is already an object jump in and recursively
-                // apply settings to it
-                else if (typeof object[name] === 'object' && typeof settings[name] === 'object') {
-                    StageObject.assign(object[name], settings[name]);
+                // If both are non-null objects, recursively apply nested data
+                else if (object[name] && data[name] && typeof object[name] === 'object' && typeof data[name] === 'object') {
+                    StageObject.assign(object[name], data[name]);
                 }
                 // Otherwise just assign the property
                 else {
-                    object[name] = settings[name];
+                    object[name] = data[name];
                 }
             }
             catch(e) {
-                console.warn('StageObject setting "' + name + '" not assigned');
+                console.warn('StageObject property "' + name + '" not assigned');
             }
         }
 

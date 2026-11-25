@@ -17,9 +17,9 @@ const createInputSplitter = weakCache((context) => {
 });
 
 export default class AudioIn extends NodeObject {
-    constructor(transport, setting = {}) {
+    constructor(transport, data = {}) {
         // Create the node and pass it to NodeObject
         const node = createInputSplitter(transport.context);
-        super(transport, node, 0, 0);
+        super(transport, data, node, 0, 0);
     }
 }

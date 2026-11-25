@@ -1,5 +1,5 @@
 /**
-Delay(transport, settings)
+Delay(transport, data)
 Creates a delay node with configurable delay time.
 **/
 
@@ -8,16 +8,16 @@ import NodeObject from '../modules/node-object.js';
 const assign = Object.assign;
 
 export default class Delay extends NodeObject {
-    constructor(transport, settings = {}) {
-        // Extend settings with defaults
-        const data = assign({
+    constructor(transport, data = {}) {
+        // Extend data with defaults
+        const options = assign({
             delayTime:    Delay.config.delayTime.default,
             maxDelayTime: Delay.config.delayTime.max
-        }, settings);
+        }, data);
 
         // Create the DelayNode and pass it to NodeObject constructor
-        const node = new DelayNode(transport.context, data);
-        super(transport, node);
+        const node = new DelayNode(transport.context, options);
+        super(transport, options, node);
     }
 
     static config = {

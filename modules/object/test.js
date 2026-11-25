@@ -78,6 +78,13 @@ function mockInstrument(context = { currentTime: 0 }) {
 }
 
 
+function send(input, events, idx) {
+    const ev = events.at(idx);
+    input.push(ev);
+    ev.release();
+}
+
+
 Deno.test('Frames -> Sequencer (beat->time) -> Distributor -> DefaultInput (#voices[id])', () => {
     const ids       = new NoteIdentifier();
     const events    = new Events();
@@ -85,7 +92,7 @@ Deno.test('Frames -> Sequencer (beat->time) -> Distributor -> DefaultInput (#voi
     const frames    = mockFrames(transport);
     const synth     = mockInstrument(transport.context);
     synth.id        = 4;
-    const input     = new DefaultInput(transport.context, events, synth);
+    const input     = new DefaultInput(transport.context, synth);
     synth.input     = () => input;
 
     const seq = Sequence.from({
@@ -96,7 +103,7 @@ Deno.test('Frames -> Sequencer (beat->time) -> Distributor -> DefaultInput (#voi
         ]
     });
 
-    const distributor = new Distributor(events, [synth]);
+    const distributor = new Distributor([synth]);
     const sequencer   = new Sequencer(transport, ids, events, seq, 4);
     frames.pipe(sequencer).pipe(distributor);
     sequencer.start(0);
@@ -122,18 +129,18 @@ Deno.test('Frames -> Sequencer (beat->time) -> Distributor -> DefaultInput (#voi
 Deno.test('DefaultInput voice-stealing guard and id === 0 pitch fallback (no Transport needed)', () => {
     const events = new Events();
     const synth  = mockInstrument({ currentTime: 0 });
-    const input  = new DefaultInput(synth.context, events, synth);
+    const input  = new DefaultInput(synth.context, synth);
 
     // Start two voices with the SAME id = 7 -> first voice cleanly stolen before second starts
-    input.push(events.writeStart(1, 1, 60, 0.5, 0, 7));
-    input.push(events.writeStart(2, 1, 64, 0.5, 0, 7));
+    send(input, events, events.writeStart(1, 1, 60, 0.5, 0, 7));
+    send(input, events, events.writeStart(2, 1, 64, 0.5, 0, 7));
 
     // Stop id = 7 -> stops voice 2
-    input.push(events.writeStop(3, 1, 64, 0, 0, 7));
+    send(input, events, events.writeStop(3, 1, 64, 0, 0, 7));
 
     // Anonymous MIDI noteon/noteoff (id = 0, already in seconds) -> falls back to target.stop()
-    input.push(events.writeStart(4, 1, 67, 0.75, 0, 0));
-    input.push(events.writeStop(5, 1, 67, 0, 0, 0));
+    send(input, events, events.writeStart(4, 1, 67, 0.75, 0, 0));
+    send(input, events, events.writeStop(5, 1, 67, 0, 0, 0));
 
     equals(synth.log, [
         ['start',       1, 1, 60, 0.5],
@@ -150,7 +157,7 @@ Deno.test('Sequencer -> DefaultInput converts past/negative chased onsets to (cu
     const events    = new Events();
     const transport = mockTransport(2, 5.0); // 2 beats/s, currentTime = 5.0s (beat 10)
     const synth     = mockInstrument(transport.context);
-    const input     = new DefaultInput(transport.context, events, synth);
+    const input     = new DefaultInput(transport.context, synth);
 
     const seq = Sequence.from({
         events: [
@@ -166,7 +173,7 @@ Deno.test('Sequencer -> DefaultInput converts past/negative chased onsets to (cu
     sequencer.push({ b1: 10, b2: 11 });
 
     // Also verify negative time (-2.0s) directly when currentTime = 5.0s -> offset = 7.0s
-    input.push(events.writeStart(-2.0, 1, 48, 0.5, 0, 99));
+    send(input, events, events.writeStart(-2.0, 1, 48, 0.5, 0, 99));
 
     equals(synth.log, [
         ['start', 1, 5.0, 60, 0.5, 2.0],
@@ -177,21 +184,21 @@ Deno.test('Sequencer -> DefaultInput converts past/negative chased onsets to (cu
 Deno.test('DefaultInput dispatches control (AudioParam + property) and ignores chord events', () => {
     const events = new Events();
     const synth  = mockInstrument({ currentTime: 0 });
-    const input  = new DefaultInput(synth.context, events, synth);
+    const input  = new DefaultInput(synth.context, synth);
 
     // AudioParam curves on synth.gain (times and durations already in seconds)
-    input.push(events.writeControl(0, 1, packAddress(PARAMS.gain, CURVES.set),    0.25, 0));
-    input.push(events.writeControl(1, 1, packAddress(PARAMS.gain, CURVES.linear), 0.75, 0));
-    input.push(events.writeControl(2, 1, packAddress(PARAMS.gain, CURVES.target), 0.5,  0.2));
-    input.push(events.writeControl(3, 1, packAddress(PARAMS.gain, CURVES.hold),   0,    0));
-    input.push(events.writeControl(4, 1, packAddress(PARAMS.gain, CURVES.cancel), 0,    0));
+    send(input, events, events.writeControl(0, 1, packAddress(PARAMS.gain, CURVES.set),    0.25, 0));
+    send(input, events, events.writeControl(1, 1, packAddress(PARAMS.gain, CURVES.linear), 0.75, 0));
+    send(input, events, events.writeControl(2, 1, packAddress(PARAMS.gain, CURVES.target), 0.5,  0.2));
+    send(input, events, events.writeControl(3, 1, packAddress(PARAMS.gain, CURVES.hold),   0,    0));
+    send(input, events, events.writeControl(4, 1, packAddress(PARAMS.gain, CURVES.cancel), 0,    0));
 
     // Plain property on synth.pan (only set applies)
-    input.push(events.writeControl(0.5, 1, packAddress(PARAMS.pan, CURVES.set),    -0.5, 0));
-    input.push(events.writeControl(1.0, 1, packAddress(PARAMS.pan, CURVES.linear),  0.9, 0));
+    send(input, events, events.writeControl(0.5, 1, packAddress(PARAMS.pan, CURVES.set),    -0.5, 0));
+    send(input, events, events.writeControl(1.0, 1, packAddress(PARAMS.pan, CURVES.linear),  0.9, 0));
 
     // Chord event is currently a safe no-op
-    input.push(events.writeChord(2, 1, 0, 2183170082, 1));
+    send(input, events, events.writeChord(2, 1, 0, 2183170082, 1));
 
     equals(synth.gain.calls.length, 5);
     equals(synth.gain.calls[0], ['set',    0.25, 0]);
@@ -210,10 +217,10 @@ Deno.test('DefaultInput dispatches control (AudioParam + property) and ignores c
 Deno.test('DefaultInput.stop() silences all active voices and marks stream done', () => {
     const events = new Events();
     const synth1 = mockInstrument({ currentTime: 10 });
-    const input1 = new DefaultInput(synth1.context, events, synth1);
+    const input1 = new DefaultInput(synth1.context, synth1);
 
-    input1.push(events.writeStart(10, 1, 60, 0.5, 0, 1));
-    input1.push(events.writeStart(10, 1, 64, 0.5, 0, 2));
+    send(input1, events, events.writeStart(10, 1, 60, 0.5, 0, 1));
+    send(input1, events, events.writeStart(10, 1, 64, 0.5, 0, 2));
     input1.stop(12);
     is(input1.status, 'done');
     equals(synth1.log, [
@@ -225,8 +232,8 @@ Deno.test('DefaultInput.stop() silences all active voices and marks stream done'
 
     // Default stop() time falls back to context.currentTime
     const synth2 = mockInstrument({ currentTime: 10 });
-    const input2 = new DefaultInput(synth2.context, events, synth2);
-    input2.push(events.writeStart(13, 1, 67, 0.5, 0, 3));
+    const input2 = new DefaultInput(synth2.context, synth2);
+    send(input2, events, events.writeStart(13, 1, 67, 0.5, 0, 3));
     input2.stop();
     is(input2.status, 'done');
     equals(synth2.log, [
@@ -239,26 +246,26 @@ Deno.test('DefaultInput retains future-cued voices so earlier stops reschedule t
     const events = new Events();
     const ctx    = { currentTime: 1.0 };
     const synth  = mockInstrument(ctx);
-    const input  = new DefaultInput(ctx, events, synth);
+    const input  = new DefaultInput(ctx, synth);
 
     // Start voice 1 (id 5) and cue a future stop at t=1.5s (> currentTime 1.0s)
-    input.push(events.writeStart(1.0, 1, 60, 0.5, 0, 5));
-    input.push(events.writeStop(1.5,  1, 60, 0,   0, 5));
+    send(input, events, events.writeStart(1.0, 1, 60, 0.5, 0, 5));
+    send(input, events, events.writeStop(1.5,  1, 60, 0,   0, 5));
 
     // Later duplicate stop is ignored; earlier future stop reschedules to 1.3s
-    input.push(events.writeStop(1.6,  1, 60, 0,   0, 5));
-    input.push(events.writeStop(1.3,  1, 60, 0,   0, 5));
+    send(input, events, events.writeStop(1.6,  1, 60, 0,   0, 5));
+    send(input, events, events.writeStop(1.3,  1, 60, 0,   0, 5));
 
     // Immediate cut at backdated outputTime = 1.08s (<= currentTime 1.10s) reschedules and releases handle
     ctx.currentTime = 1.10;
-    input.push(events.writeStop(1.08, 1, 60, 0,   0, 5));
+    send(input, events, events.writeStop(1.08, 1, 60, 0,   0, 5));
 
     // Start voice 2 (id 6), cue stop at 1.2s, advance clock past 1.2s -> input.stop() skips elapsed voice
-    input.push(events.writeStart(1.1, 1, 64, 0.5, 0, 6));
-    input.push(events.writeStop(1.2,  1, 64, 0,   0, 6));
+    send(input, events, events.writeStart(1.1, 1, 64, 0.5, 0, 6));
+    send(input, events, events.writeStop(1.2,  1, 64, 0,   0, 6));
     // Start voice 3 (id 7), cue stop at 2.0s -> input.stop(1.5) cuts still-future voice
-    input.push(events.writeStart(1.1, 1, 67, 0.5, 0, 7));
-    input.push(events.writeStop(2.0,  1, 67, 0,   0, 7));
+    send(input, events, events.writeStart(1.1, 1, 67, 0.5, 0, 7));
+    send(input, events, events.writeStop(2.0,  1, 67, 0,   0, 7));
 
     ctx.currentTime = 1.5;
     input.stop(1.5);

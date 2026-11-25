@@ -1,5 +1,5 @@
 /**
-DattoroReverb(transport, settings)
+DattoroReverb(transport, data)
 Creates a Dattorro plate reverb effect with extensive parameter control.
 **/
 
@@ -7,10 +7,10 @@ import NodeObject from '../modules/node-object.js';
 import DattoroReverbNode from '../nodes/dattoro-reverb.js';
 
 export default class DattoroReverb extends NodeObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Create the DattoroReverb node and pass it to NodeObject constructor
-        const node = new DattoroReverbNode(transport.context, settings);
-        super(transport, node);
+        const node = new DattoroReverbNode(transport.context, data);
+        super(transport, data, node);
     }
 
     static preload = DattoroReverbNode.preload;

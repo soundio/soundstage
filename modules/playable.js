@@ -22,6 +22,10 @@ import StatusSignal, { IDLE, CUED, PLAYING } from './status-signal.js';
 const DEBUG  = globalThis.DEBUG;
 const define = Object.defineProperties;
 
+// Monotonic activation token bumped on every .start() so callers can detect voice stealing
+export const TOKEN = Symbol('playable-token');
+let nextToken = 0;
+
 const properties = {
     /**
     .context
@@ -72,15 +76,12 @@ export default class Playable extends id {
 
     Returns the playable.
     **/
-    start(time) {
-        time = time === undefined ?
-            this.context.currentTime :
-            time;
-
+    start(time = this.context.currentTime) {
         if (DEBUG && this.status !== IDLE) {
             throw new Error('Attempt to start a ' + this.constructor.name + ' at ' + time.toFixed(3) + 's that is cued or playing');
         }
 
+        this[TOKEN]    = ++nextToken;
         this.startTime = time;
         this.stopTime  = undefined;
         // Invalidate status signal until startTime
@@ -97,11 +98,7 @@ export default class Playable extends id {
 
     Returns the playable.
     **/
-    stop(time) {
-        time = time === undefined ?
-            this.context.currentTime :
-            time;
-
+    stop(time = this.context.currentTime) {
         if (DEBUG && this.status === IDLE) {
             throw new Error('Attempt to stop a ' + this.constructor.name + ' at ' + time.toFixed(3) + 's that is stopped');
         }
@@ -147,5 +144,13 @@ export default class Playable extends id {
         object.startTime = undefined;
         object.stopTime  = undefined;
         return object;
+    }
+
+    /**
+    Playable[Symbol.hasInstance](object)
+    Returns `true` if `object` extends or mixes in `Playable`.
+    **/
+    static [Symbol.hasInstance](object) {
+        return typeof object === 'object' && object !== null && #status in object;
     }
 }

@@ -1,6 +1,6 @@
 
 /**
-Graph(context, settings)
+Graph(context, graph, settings)
 
 `Graph` constructs an AudioNode-like object from a graph of child nodes.
 It may be used as a constructor or as a mixin. In Soundstage it is used to
@@ -9,255 +9,156 @@ help compose nodes.
 ```
 const graph = new Graph(context, {
     nodes: {
-        id: { type: 'string' data: {} }
+        id: { type: 'string', data: {} }
     },
 
-    connects: [
-        'id', outchan, 'id', inchan
-    ],
-
-    properties: {
-        name: 'id.name'
-    },
-
-    output: 'id'
+    connections: [
+        ['source', 'filter', 'gain', 'output'],
+        ['envelope', 'gain.gain'],
+        ['splitter', 1, 'gain', 0, 1, 'merger']
+    ]
 });
 ```
 
-The `nodes` array is a collection of objects defining child nodes, where `id` is
-an arbitrary string, `type` may be any Soundstage built-in node type, and `data`
-is a child node settings object. See [[[Todo: nodes]]] for details.
+`nodes` maps arbitrary string ids to `{ type, data }` child node definitions,
+where `type` is any Soundstage registered node type and `data` is its settings
+object.
 
-<aside class="note">The special id <code>'self'</code> refers to the graph
-object itself and cannot be used as a child node id. This is useful
-where Graph is used as a mixin for a subclassed AudioNode and that node
-is connected into the graph.</aside>
+`connections` is an array of chains matching `connect(source, [o, [i,]] target, ...)`.
+String entries resolve to child nodes (`'id'`) or child `AudioParam`s
+(`'id.param'`); numeric entries pass through as channel indices.
 
-A connection has `source` and `target` paths that point to child nodes and
-params. Paths must start with the id of a node, and may optionally specify a
-channel or a property name, eg. `'filter'`, or `'filter.frequency'`.
+When `Graph` is mixed into an `AudioNode` subclass, the special id `'this'`
+refers to the subclassed node itself (bypassing `Graph.prototype.connect`).
 
-`properties` is a key:path store for properties to be defined on the object.
-Where the path points to an AudioParam, it is set on the object directly. Any
-other type is defined as an enumerable getter/setter that proxies the original
-property.
-
-Obviously, properties should not be named `'context'`, `'connect'`,
-`'disconnect'`, `'get'` or `'numberOfOutputs'` as these are already defined on
-the prototype – and common names from other node prototypes (`'start'`,
-`'stop'`, `'startTime'`, `'stopTime'` and so on) should be avoided. You have
-been warned.
-
-Finally, the `output` property is the id of a child node that is used as an
-output by the `.connect()` and `.disconnect()` methods.
+The child node with id `'output'` is used as the graph's output by `.connect()`
+and `.disconnect()`.
 **/
 
-import id                         from 'fn/id.js';
-import nothing                    from 'fn/nothing.js';
-import matches                    from 'fn/matches.js';
-import overload                   from 'fn/overload.js';
-import toType                     from 'fn/to-type.js';
-import Privates                   from 'fn/privates.js';
-import { connect, disconnect }    from './connect.js';
-import { isAudioParam }           from './param.js';
-import { constructors, create }   from './nodes.js';
-import enumerableToJSON           from './object/enumerable-to-json.js';
-import { log }                    from './log.js';
+import id              from 'fn/id.js';
+import { connect }     from './connect.js';
+import { create }      from './nodes.js';
+import { isAudioParam } from './param.js';
 
 
-const DEBUG  = window.DEBUG;
-const assign = Object.assign;
-const define = Object.defineProperties;
-const seal   = Object.seal;
+function resolveItem(nodes, item) {
+    // Channel index numbers pass straight through to connect()
+    if (typeof item === 'number') return item;
 
-
-function createConnection(nodes, source, target) {
-    // Split paths such as env.gain.0 to ['env', 'gain', 0]
-    const srcPath = source.split('.');
-    const src     = nodes[srcPath[0]];
-    const srcChan = !srcPath[1] ? 0 :
-        parseInt(srcPath[1], 10) ;
-
-    const tgtPath = target.split('.');
-    const tgtChan = !tgtPath[1] ? 0 :
-        /^\d+$/.test(tgtPath[1]) ? parseInt(tgtPath[1], 10) :
-        undefined ;
-
-    const tgt = tgtChan === undefined ?
-        // If channel is undefined tgt is a param
-        nodes[tgtPath[0]][tgtPath[1]] :
-        nodes[tgtPath[0]] ;
-
-    // There is a special case when source is 'this'. Graph defines
-    // the node's .connect() method, but we need the original AudioNode.connect()
-    // because we don't want the output of the graph, but the output of `this`.
-    if (srcPath[0] === 'this') {
-        AudioNode.prototype.connect.call(src, tgt, srcChan, tgtChan);
+    const i = item.indexOf('.');
+    // Plain node id
+    if (i === -1) {
+        if (!(item in nodes)) throw new Error(`Graph: node "${ item }" not found`);
+        return nodes[item];
     }
-    else {
-        connect(src, tgt, srcChan, tgtChan);
+
+    // Dotted AudioParam / property path e.g. 'gain.gain', 'source.detune'
+    const id   = item.slice(0, i);
+    const prop = item.slice(i + 1);
+    const node = nodes[id];
+    if (!node) throw new Error(`Graph: node "${ id }" not found`);
+    if (!(prop in node)) throw new Error(`Graph: property "${ item }" not found`);
+    return node[prop];
+}
+
+function connectChain(nodes, chain) {
+    const items = chain.map((item) => resolveItem(nodes, item));
+
+    // When a chain starts with 'this', Graph overrides .connect() to point at
+    // #nodes.output, so route the first hop through AudioNode.prototype.connect
+    if (chain[0] === 'this') {
+        const self = items[0];
+        items[0] = {
+            connect() { return AudioNode.prototype.connect.apply(self, arguments); }
+        };
     }
+
+    return connect(...items);
 }
 
 function disconnectNode(node) {
     node.disconnect && node.disconnect();
 }
 
-export default function Graph(context, graph, settings) {
-    //if (DEBUG) { group('mixin ', 'GraphNode', graph.nodes && graph.nodes.map((n) => n.type).join(', ')); }
+export default class Graph extends id {
+    #nodes;
 
-    // Privates
-    const privates = Privates(this);
+    constructor(context, graph, settings, object) {
+        /*if (window.DEBUG && !(graph && graph.nodes)) {
+            throw new Error('Graph() called with no graph definition object');
+        }*/
 
-    // Create nodes { id: node } object
-    const nodes = privates.nodes = Object
+        // Allow graph to be used as a mixin
+        super(object);
+
+        // It may be, for the time being, that an object inherits from Graph but
+        // does not declare a graph, as it implements it's own nodes.
+        if (!graph || !graph.nodes) {
+            this.#nodes = {};
+            return;
+        }
+
+        // Create nodes
+        this.#nodes = Object
         .entries(graph.nodes)
         .reduce((nodes, [id, { type, data }]) => {
-            const node = nodes[id] = create(context, type, data);
-
-            // TODO: Start any nodes in graph that are play-once types?
-            //if (type === 'oscillator') node.start(context.currentTime);
-            //if (type === 'constant') node.start(context.currentTime);
-
+            nodes[id] = create(context, type, data);
             return nodes;
-        }, { this: this });
+        }, this instanceof AudioNode ? { this: this } : {});
 
-    // Reference to output node, the node at nodes.output
-    const output = privates.output = nodes[graph.output || 'output'];
-
-    // If `this` is not one already, make it quack like an AudioNode
-    if (!AudioNode.prototype.isPrototypeOf(this)) define(this, {
-        /**
-        .context
-        The AudioContext object.
-        **/
-        //context: { value: context },
-
-        /**
-        .numberOfOutputs
-        The number of outputs.
-        **/
-        numberOfOutputs: { value: output ? output.numberOfOutputs : 0 }
-    });
-
-    // Define properties on `this` based on graph.properties
-    let n = -1, name;
-    for (name in graph.properties) {
-        let definition;
-
-        const object = typeof graph.properties[name] === 'string' ? {
-                path: graph.properties[name],
-                enumerable: true
-            } :
-            graph.properties[name] ;
-
-        // Property definition is an object
-        if (object.path) {
-            const [id, key] = object.path.split('.');
-            const node      = id === 'this' ? this : nodes[id] ;
-            const param     = node[key];
-
-            definition = param.setValueAtTime ?
-                assign({ value: param }, object) :
-                assign({ get: () => node[key], set: (value) => node[key] = value }, object) ;
-        }
-        else {
-            definition = object;
+        // Connect node chains
+        if (graph.connections) {
+            const connections = graph.connections;
+            for (let n = 0; n < connections.length; n++) {
+                connectChain(this.#nodes, connections[n]);
+            }
         }
 
-        Object.defineProperty(this, name, definition);
-    }
-
-    // Update param and property values from settings
-    for (name in settings) {
-        if (typeof this[name] === 'object' && this[name].setValueAtTime) {
-            this[name].value = settings[name];
-        }
-        else {
-            this[name] = settings[name];
+        // Update param and property values from settings
+        let name;
+        for (name in settings) {
+            if (isAudioParam(this[name])) {
+                this[name].value = settings[name];
+            }
+            else {
+                this[name] = settings[name];
+            }
         }
     }
 
-    // Connect nodes together
-    if (graph.connections) {
-        const connections = graph.connections;
-        let n = -1;
-        while (++n < connections.length) createConnection(nodes, connections[n], connections[++n]);
-    }
-
-    //if (DEBUG) { groupEnd(); }
-}
-
-assign(Graph.prototype, {
     /**
-    .connect(target[, channel, targetChannel])
+    .connect(target)
+    .connect(target, output, input)
     Connect node to `target`.
     **/
-    connect: function() {
-        const { output } = Privates(this);
-
-        if (DEBUG && this === output) {
-            console.warn('Graph nodes where `this` is the output should not delegate to Graph.prototype.connect()');
-        }
-
+    connect() {
+        const output = this.#nodes.output;
         return output.connect.apply(output, arguments);
-    },
+    }
 
     /**
     .disconnect(target)
     Disconnect `target` from node.
     **/
-    disconnect: function() {
-        const { output } = Privates(this);
+    disconnect() {
+        const output = this.#nodes.output;
         return output.disconnect.apply(output, arguments);
-    },
-
-    /**
-    .get(id)
-    Returns a node from the graph by its `id`.
-    **/
-    get: function(id) {
-        const privates = Privates(this);
-        return privates.nodes && privates.nodes[id];
-    },
+    }
 
     /**
     .destroy()
     Disconnects all nodes in the graph.
     **/
-    destroy: function() {
-        const { nodes } = Privates(this);
-        Object.values(nodes).forEach(disconnectNode);
-    },
+    destroy() {
+        Object.values(this.#nodes).forEach(disconnectNode);
+        return this;
+    }
 
     /**
-    .toJSON()
+    Graph.get(object, id)
+    Access node with `id` in `object` that has a node graph.
     **/
-    toJSON: function() {
-        return enumerableToJSON(this);
-    }
-});
-
-Graph.update = function update(graphable, graph) {
-    const context = graphable.context;
-    const nodes   = Privates(graphable);
-
-    // Create nodes
-    Object
-    .entries(graph.nodes)
-    .reduce((nodes, [id, { type, data }]) => {
-        // Old node with the same id shoudl be disconnected and overwritten
-        if (nodes[id]) disconnect(nodes[id]);
-        // New node
-        nodes[id] = create(context, type, data);
-        // Reduce to nodes map
-        return nodes;
-    }, nodes);
-
-    // Connect nodes
-    const connections = graph.connections;
-    if (connections) {
-        let n = -1;
-        while (++n < connections.length) createConnection(nodes, connections[n], connections[++n]);
+    static get(object, id) {
+        return object.#nodes && object.#nodes[id];
     }
 }

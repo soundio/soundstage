@@ -84,12 +84,12 @@ export function isAudioContext(object) {
 
 
 /**
-timeAtDomTime(context, domTime = performance.now())
+timeAtDomTime(context, domTime)
 Converts a DOMHighResTimeStamp (`performance.now()` or `event.timeStamp`) to
 AudioContext output time, applying `config.latencyCompensationOffset`.
 **/
 
-export function timeAtDomTime(context, domTime = performance.now()) {
+export function timeAtDomTime(context, domTime) {
     const stamp = context.getOutputTimestamp();
 
     // Before the first audio render callback, performanceTime is 0

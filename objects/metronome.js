@@ -1,5 +1,4 @@
 
-import Graph          from '../modules/graph.js';
 import Playable       from '../modules/playable.js';
 import NodeObject     from '../modules/node-object.js';
 import parseFrequency from '../modules/parse/parse-frequency.js';
@@ -12,15 +11,15 @@ const define = Object.defineProperties;
 export default class Metronome extends NodeObject {
     #playstream;
 
-    constructor(transport, settings) {
-        super(transport, 'tick', 0, 0);
+    constructor(transport, data) {
+        super(transport, data, 'tick', 0, 0);
 
         // Mix in .start(), .stop(), .status
         new Playable(transport.context, this);
 
         this.pitchOnBar  = 600;
         this.pitchOnBeat = 300;
-        NodeObject.assign(this, settings);
+        NodeObject.assign(this, data);
 
         this.start();
     }

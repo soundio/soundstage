@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="author" content="@stephband" />
+    <meta name="description" content="Soundstage — Stage + SequenceObject + Distributor Browser Test" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Soundstage — Stage Test</title>
+
+    <script>
+        window.DEBUG = true;
+    </script>
+
+    <script type="importmap">{
+        "imports": {
+            "bolt/":       "../bolt/",
+            "dom/":        "../dom/modules/",
+            "fn/":         "../fn/modules/",
+            "literal/":    "../literal/",
+            "midi/":       "../midi/modules/",
+            "sequence/":   "../sequence/",
+            "soundstage/": "./"
+        }
+    }</script>
+
+    <style>
+        :root {
+            color-scheme: dark;
+            font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+            background: #141619;
+            color: #e6e9ef;
+        }
+
+        body {
+            max-width: 58rem;
+            margin: 0 auto;
+            padding: 1.5rem;
+            line-height: 1.5;
+        }
+
+        h1 {
+            margin: 0 0 0.25rem;
+            font-size: 1.35rem;
+            font-weight: 600;
+        }
+
+        .subtitle {
+            margin: 0 0 1.25rem;
+            color: #8b949e;
+            font-size: 0.875rem;
+        }
+
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem;
+            align-items: center;
+            margin-bottom: 1rem;
+        }
+
+        button {
+            background: #232830;
+            color: #e6e9ef;
+            border: 1px solid #38404d;
+            border-radius: 0.35rem;
+            padding: 0.45rem 0.85rem;
+            font-size: 0.875rem;
+            cursor: pointer;
+        }
+
+        button:hover { background: #2d3440; }
+        button.primary { background: #1f6feb; border-color: #388bfd; }
+        button.primary:hover { background: #388bfd; }
+        button.danger { border-color: #8b3333; color: #f88; }
+
+        label.inline {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+            font-size: 0.875rem;
+            color: #c9d1d9;
+            padding: 0 0.4rem;
+        }
+
+        .readout {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+            gap: 0.5rem;
+            margin-bottom: 1rem;
+        }
+
+        .stat {
+            background: #1b1f25;
+            border: 1px solid #2b313b;
+            border-radius: 0.35rem;
+            padding: 0.5rem 0.75rem;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.8rem;
+        }
+
+        .stat span {
+            display: block;
+            color: #8b949e;
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        pre#log {
+            background: #0d1014;
+            border: 1px solid #2b313b;
+            border-radius: 0.35rem;
+            padding: 0.75rem;
+            height: 22rem;
+            overflow-y: auto;
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.78rem;
+            line-height: 1.45;
+            margin: 0;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Soundstage Test</h1>
+    <p class="subtitle">
+        Soundstage (id #0) &rarr; output(0) &rarr; Distributor &rarr; AudioObjects &rarr; Stage #0 (stereo master bus)
+    </p>
+
+    <div class="controls">
+        <button type="button" id="play" class="primary">Start Stage</button>
+        <button type="button" id="stop-seq">Stop Stage (keep Transport)</button>
+        <button type="button" id="stop-all">Stop &amp; Reset All</button>
+        <button type="button" id="retrigger">Retrigger (beat 0)</button>
+        <button type="button" id="seek4">Seek beat 4</button>
+    </div>
+
+    <div class="controls">
+        <button type="button" id="live-note">Add live note</button>
+        <button type="button" id="toggle-bell" class="danger">Destroy Bell (#2)</button>
+        <button type="button" id="dump-json">Dump toJSON()</button>
+        <button type="button" id="clear-log">Clear log</button>
+    </div>
+
+    <div class="controls">
+        <label class="inline">
+            Tempo:
+            <input type="range" id="tempo" min="60" max="180" value="120" step="1" />
+            <output id="tempo-out">120 BPM</output>
+        </label>
+        <label class="inline">
+            <input type="checkbox" id="loop" checked />
+            Loop 8 beats
+        </label>
+    </div>
+
+    <div class="readout">
+        <div class="stat"><span>Transport</span><strong id="st-tstatus">idle</strong></div>
+        <div class="stat"><span>Stage</span><strong id="st-sstatus">idle</strong></div>
+        <div class="stat"><span>Transport Beat</span><strong id="st-tbeat">0.00</strong></div>
+        <div class="stat"><span>Stage Beat</span><strong id="st-sbeat">0.00</strong></div>
+        <div class="stat"><span>Objects</span><strong id="st-objs">0</strong></div>
+    </div>
+
+    <pre id="log"></pre>
+
+    <script type="module">
+        import { floatToFrequency } from 'midi/note.js';
+        import { releaseAtTime60 }  from './modules/param.js';
+        import AudioObject          from './modules/audio-object.js';
+        import Soundstage           from './modules/soundstage.js';
+        import Event                from './modules/events/event.js';
+        import StartEvent           from './modules/events/start.js';
+        import StopEvent            from './modules/events/stop.js';
+        import ControlEvent         from './modules/events/control.js';
+
+
+        const logEl      = document.getElementById('log');
+        const tStatusEl  = document.getElementById('st-tstatus');
+        const sStatusEl  = document.getElementById('st-sstatus');
+        const tBeatEl    = document.getElementById('st-tbeat');
+        const sBeatEl    = document.getElementById('st-sbeat');
+        const objsEl     = document.getElementById('st-objs');
+        const tempoInput = document.getElementById('tempo');
+        const tempoOut   = document.getElementById('tempo-out');
+        const loopCheck  = document.getElementById('loop');
+        const toggleBell = document.getElementById('toggle-bell');
+
+        const logLines = [];
+        function log(line) {
+            logLines.push(line);
+            if (logLines.length > 200) logLines.shift();
+            logEl.textContent = logLines.join('\n');
+            logEl.scrollTop   = logEl.scrollHeight;
+        }
+
+
+        /* --- Registered AudioObject test instruments --- */
+
+        // Target #1: Filtered sawtooth bass with automated frequency, Q, and gain
+        class BassSynth extends AudioObject {
+            #filter;
+            #output;
+
+            constructor(transport, data = {}) {
+                super(transport, data, ['default'], []);
+                const ctx    = transport.context;
+                this.#filter = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 900, Q: 4 });
+                this.#output = new GainNode(ctx, { gain: 0.35 });
+                this.#filter.connect(this.#output);
+
+                // Expose AudioParams matching sequence/modules/event/params.js
+                this.frequency = this.#filter.frequency;
+                this.Q         = this.#filter.Q;
+                this.gain      = this.#output.gain;
+            }
+
+            get(name) {
+                return name === 'output' ? this.#output : undefined;
+            }
+
+            start(time, pitch, gain = 0.5, offset = 0) {
+                const ctx = this.transport.context;
+                const osc = new OscillatorNode(ctx, {
+                    type: 'sawtooth',
+                    frequency: floatToFrequency(pitch)
+                });
+                const env = new GainNode(ctx, { gain: 0.0001 });
+
+                osc.connect(env);
+                env.connect(this.#filter);
+
+                // Use short anti-click attack when chased mid-note
+                const peak = Math.max(0.001, gain * 0.5);
+                env.gain.setValueAtTime(0.0001, time);
+                env.gain.linearRampToValueAtTime(peak, time + (offset > 0.01 ? 0.004 : 0.012));
+                osc.start(time);
+
+                return {
+                    stop(stopTime) {
+                        const t   = Math.max(stopTime, ctx.currentTime);
+                        const end = releaseAtTime60(env.gain, 0.06, t);
+                        osc.stop(end + 0.01);
+                    }
+                };
+            }
+
+            destroy() {
+                super.destroy();
+                this.#filter.disconnect();
+                this.#output.disconnect();
+                return this;
+            }
+        }
+
+        // Target #2: Polyphonic triangle/sine bell synth
+        class BellSynth extends AudioObject {
+            #output;
+
+            constructor(transport, data = {}) {
+                super(transport, data, ['default'], []);
+                const ctx    = transport.context;
+                this.#output = new GainNode(ctx, { gain: 0.3 });
+                this.gain    = this.#output.gain;
+            }
+
+            get(name) {
+                return name === 'output' ? this.#output : undefined;
+            }
+
+            start(time, pitch, gain = 0.5, offset = 0) {
+                const ctx  = this.transport.context;
+                const freq = floatToFrequency(pitch);
+                const osc1 = new OscillatorNode(ctx, { type: 'triangle', frequency: freq });
+                const osc2 = new OscillatorNode(ctx, { type: 'sine', frequency: freq * 2 });
+                const g2   = new GainNode(ctx, { gain: 0.25 });
+                const env  = new GainNode(ctx, { gain: 0.0001 });
+
+                osc1.connect(env);
+                osc2.connect(g2);
+                g2.connect(env);
+                env.connect(this.#output);
+
+                // Attack + bell decay (skip transient when chased mid-note)
+                const peak = Math.max(0.001, gain * 0.45);
+                env.gain.setValueAtTime(0.0001, time);
+                if (offset > 0.01) {
+                    env.gain.linearRampToValueAtTime(peak * 0.6, time + 0.004);
+                }
+                else {
+                    env.gain.linearRampToValueAtTime(peak, time + 0.008);
+                    env.gain.exponentialRampToValueAtTime(peak * 0.4, time + 0.25);
+                }
+
+                osc1.start(time);
+                osc2.start(time);
+
+                return {
+                    stop(stopTime) {
+                        const t   = Math.max(stopTime, ctx.currentTime);
+                        const end = releaseAtTime60(env.gain, 0.12, t);
+                        osc1.stop(end + 0.01);
+                        osc2.stop(end + 0.01);
+                    }
+                };
+            }
+
+            destroy() {
+                super.destroy();
+                this.#output.disconnect();
+                return this;
+            }
+        }
+
+        // Target #3: Sustained sine pad demonstrating mid-note chase offset
+        class DroneSynth extends AudioObject {
+            #output;
+
+            constructor(transport, data = {}) {
+                super(transport, data, ['default'], []);
+                const ctx    = transport.context;
+                this.#output = new GainNode(ctx, { gain: 0.14 });
+                this.gain    = this.#output.gain;
+            }
+
+            get(name) {
+                return name === 'output' ? this.#output : undefined;
+            }
+
+            start(time, pitch, gain = 0.5, offset = 0) {
+                const ctx = this.transport.context;
+                const osc = new OscillatorNode(ctx, {
+                    type: 'sine',
+                    frequency: floatToFrequency(pitch)
+                });
+                const env = new GainNode(ctx, { gain: 0.0001 });
+                osc.connect(env);
+                env.connect(this.#output);
+
+                const peak = Math.max(0.001, gain * 0.5);
+                env.gain.setValueAtTime(0.0001, time);
+                if (offset > 0) {
+                    log(`  [Drone #3] chased mid-note! offset=${ offset.toFixed(3) }s`);
+                    env.gain.linearRampToValueAtTime(peak, time + 0.006);
+                }
+                else {
+                    env.gain.linearRampToValueAtTime(peak, time + 0.4);
+                }
+
+                osc.start(time);
+
+                return {
+                    stop(stopTime) {
+                        const t   = Math.max(stopTime, ctx.currentTime);
+                        const end = releaseAtTime60(env.gain, 0.15, t);
+                        osc.stop(end + 0.01);
+                    }
+                };
+            }
+
+            destroy() {
+                super.destroy();
+                this.#output.disconnect();
+                return this;
+            }
+        }
+
+        Soundstage.register(BassSynth, BellSynth, DroneSynth);
+
+
+        /* --- Serialised Soundstage document --- */
+
+        const stageData = {
+            name: 'Soundstage Test',
+            gain: 0.9,
+            objects: [
+                { id: 1, type: 'bass-synth' },
+                { id: 2, type: 'bell-synth' },
+                { id: 3, type: 'drone-synth' }
+            ],
+            connections: [
+                1, 0, 0, 0,
+                2, 0, 0, 0,
+                3, 0, 0, 0
+            ],
+            events: [
+                [0, 'sequence', 1, 1, 8],
+                [0, 'sequence', 2, 2, 4],
+                [4, 'sequence', 2, 2, 4, 'transpose', 5],
+                [0, 'sequence', 3, 3, 8]
+            ],
+            sequences: [
+                {
+                    id: 1,
+                    events: [
+                        [0,   'control', 'frequency.set',         320],
+                        [0,   'note',    'C2',  0.8, 0.75],
+                        [1,   'note',    'C2',  0.6, 0.5],
+                        [1.5, 'note',    'G2',  0.7, 0.5],
+                        [2,   'control', 'frequency.exponential', 1800],
+                        [2,   'note',    'B♭2', 0.8, 0.75],
+                        [3,   'note',    'G2',  0.65, 0.75],
+                        [4,   'control', 'frequency.exponential', 380],
+                        [4,   'note',    'F2',  0.8, 0.75],
+                        [5,   'note',    'F2',  0.6, 0.5],
+                        [5.5, 'note',    'C3',  0.7, 0.5],
+                        [6,   'control', 'frequency.exponential', 2200],
+                        [6,   'note',    'E♭3', 0.8, 0.75],
+                        [7,   'note',    'G2',  0.7, 0.75]
+                    ]
+                },
+                {
+                    id: 2,
+                    events: [
+                        [0,    'note', 'C5',  0.55, 1.5],
+                        [0.5,  'note', 'E♭5', 0.45, 1.25],
+                        [1,    'note', 'G5',  0.5,  1.0],
+                        [1.5,  'note', 'B♭5', 0.4,  0.75],
+                        [2,    'note', 'G5',  0.5,  1.25],
+                        [2.5,  'note', 'E♭5', 0.45, 1.0],
+                        [3,    'note', 'D5',  0.5,  0.75],
+                        [3.5,  'note', 'C5',  0.4,  0.45]
+                    ]
+                },
+                {
+                    id: 3,
+                    events: [
+                        [0, 'note', 'C3', 0.5, 7.9]
+                    ]
+                }
+            ]
+        };
+
+
+        /* --- Lazy Soundstage bootstrap on first gesture --- */
+
+        let stage;
+        let bellDestroyed = false;
+        let nextLoopLoc   = 8;
+
+        function ensureStage() {
+            if (stage) return stage;
+
+            const context = new AudioContext();
+            stage = Soundstage.from(stageData, context);
+
+            // Schedule 8-beat loop seek just ahead of the loop boundary while stage is playing
+            stage.transport.frames.each((frame) => {
+                if (loopCheck.checked && stage.status !== 'idle' && frame.b2 >= nextLoopLoc) {
+                    const loopTime = stage.transport.timeAtBeat(nextLoopLoc);
+                    stage.seek(loopTime, 0);
+                    nextLoopLoc += 8;
+                }
+            });
+
+            // Tap live pooled Event views directly from stage.output(0)
+            stage.output(0).each((ev) => {
+                if (ev instanceof StopEvent) {
+                    const id = ev.events.u8[Event.BYTES * ev.index + 23];
+                    log(`t=${ ev[0].toFixed(3) }s  #${ ev.target }  stop     ${ ev.pitch.padEnd(4) }  id=${ id }`);
+                }
+                else if (ev instanceof StartEvent) {
+                    const id = ev.events.u8[Event.BYTES * ev.index + 23];
+                    log(`t=${ ev[0].toFixed(3) }s  #${ ev.target }  start    ${ ev.pitch.padEnd(4) }  gain=${ ev[3].toFixed(2) }  id=${ id }`);
+                }
+                else if (ev instanceof ControlEvent) {
+                    const val = ev.curve === 'hold' || ev.curve === 'cancel' ? '' : ` = ${ ev[3].toFixed(2) }`;
+                    log(`t=${ ev[0].toFixed(3) }s  #${ ev.target }  control  ${ ev.address }${ val }`);
+                }
+            });
+
+            // Expose on window for console inspection
+            window.stage = stage;
+            log('Soundstage ready via Soundstage.from(stageData, context)');
+            return stage;
+        }
+
+        // Playhead UI animation loop
+        function tickUI() {
+            if (stage) {
+                tStatusEl.textContent = stage.transport.status;
+                sStatusEl.textContent = stage.status;
+                tBeatEl.textContent   = stage.transport.beat.toFixed(2);
+                sBeatEl.textContent   = stage.beat.toFixed(2);
+                objsEl.textContent    = String(stage.objects.length);
+            }
+            requestAnimationFrame(tickUI);
+        }
+        requestAnimationFrame(tickUI);
+
+
+        /* --- Button handlers --- */
+
+        document.getElementById('play').addEventListener('click', async (e) => {
+            ensureStage();
+            if (stage.context.state === 'suspended') await stage.context.resume();
+
+            if (stage.status === 'idle') {
+                const startTime = stage.transport.status === 'idle' ?
+                    stage.context.currentTime + 0.05 :
+                    stage.transport.timeAtDomTime(e.timeStamp) ;
+                const startLoc  = stage.transport.status === 'idle' ?
+                    stage.transport.beat :
+                    stage.transport.beatAtTime(startTime) ;
+                const remaining = 8 - (stage.beat % 8);
+                nextLoopLoc     = startLoc + remaining;
+
+                stage.start(startTime);
+
+                // If resumed within lookahead of the 8-beat loop boundary, schedule the wrap now
+                if (loopCheck.checked && stage.transport.frames.currentTime) {
+                    const frontier = stage.transport.beatAtTime(stage.transport.frames.currentTime);
+                    if (nextLoopLoc <= frontier) {
+                        stage.seek(stage.transport.timeAtBeat(nextLoopLoc), 0);
+                        nextLoopLoc += 8;
+                    }
+                }
+
+                log(`--- stage.start(${ startTime.toFixed(3) }s) from beat ${ stage.beat.toFixed(2) } ---`);
+            }
+        });
+
+        document.getElementById('stop-seq').addEventListener('click', (e) => {
+            if (!stage || stage.status === 'idle') return;
+            const stopTime = stage.transport.timeAtDomTime(e.timeStamp);
+            stage.stop(stopTime);
+            log(`--- stage.stop() saved beat=${ stage.beat.toFixed(3) } (transport still ${ stage.transport.status }) ---`);
+        });
+
+        document.getElementById('stop-all').addEventListener('click', (e) => {
+            if (!stage) return;
+            const stopTime = stage.transport.timeAtDomTime(e.timeStamp);
+            if (stage.status !== 'idle') stage.stop(stopTime);
+            if (stage.transport.status !== 'idle' && stage.transport.stopTime === undefined) {
+                stage.transport.stop(stopTime);
+            }
+            // Wait a tick or reset beat once transport settles
+            stage.beat = 0;
+            if (stage.transport.status === 'idle') stage.transport.beat = 0;
+            nextLoopLoc = 8;
+            log('--- Stopped stage + transport, reset stage.beat = 0 ---');
+        });
+
+        document.getElementById('retrigger').addEventListener('click', (e) => {
+            if (!stage || stage.transport.status === 'idle') return;
+            const t     = stage.transport.timeAtDomTime(e.timeStamp);
+            const loc   = stage.transport.beatAtTime(t);
+            nextLoopLoc = loc + 8;
+            stage.start(t, 0);
+            log(`--- stage.start(${ t.toFixed(3) }s, 0) ---`);
+        });
+
+        document.getElementById('seek4').addEventListener('click', (e) => {
+            if (!stage || stage.transport.status === 'idle') return;
+            const t     = stage.transport.timeAtDomTime(e.timeStamp);
+            const loc   = stage.transport.beatAtTime(t);
+            nextLoopLoc = loc + 4;
+            stage.seek(t, 4);
+            log(`--- stage.seek(${ t.toFixed(3) }s, 4) ---`);
+        });
+
+        const livePitches = ['C6', 'D6', 'E♭6', 'F6', 'G6', 'B♭6'];
+        let liveIdx = 0;
+        document.getElementById('live-note').addEventListener('click', () => {
+            ensureStage();
+            const bellSeq = stage.getSequence(2);
+            const beat    = ((liveIdx * 0.5) % 4);
+            const pitch   = livePitches[liveIdx % livePitches.length];
+            liveIdx++;
+            bellSeq.createEvent(beat, 'note', pitch, 0.65, 0.25);
+            log(`--- Live edit: stage.getSequence(2).createEvent(${ beat }, 'note', '${ pitch }', 0.65, 0.25) ---`);
+        });
+
+        toggleBell.addEventListener('click', () => {
+            ensureStage();
+            if (!bellDestroyed) {
+                const bell = stage.getObject(2);
+                if (bell) {
+                    bell.destroy();
+                    const idx = stage.objects.indexOf(bell);
+                    if (idx !== -1) stage.objects.splice(idx, 1);
+                }
+                bellDestroyed = true;
+                toggleBell.textContent = 'Recreate Bell (#2)';
+                toggleBell.classList.remove('danger');
+                log('--- Destroyed Bell #2 (Distributor auto-invalidates cache) ---');
+            }
+            else {
+                stage.createObject('bell-synth', {}, 2);
+                stage.createConnection(2, 0, 0, 0);
+                bellDestroyed = false;
+                toggleBell.textContent = 'Destroy Bell (#2)';
+                toggleBell.classList.add('danger');
+                log('--- Recreated Bell #2 via stage.createObject() + stage.createConnection() ---');
+            }
+        });
+
+        document.getElementById('dump-json').addEventListener('click', () => {
+            ensureStage();
+            const json = stage.toJSON();
+            console.log('stage.toJSON()', json);
+            log('--- stage.toJSON() ---\n' + JSON.stringify(json, null, 2));
+        });
+
+        tempoInput.addEventListener('input', () => {
+            const bpm = Number(tempoInput.value);
+            tempoOut.textContent = bpm + ' BPM';
+            if (stage) stage.transport.tempo = bpm;
+        });
+
+        document.getElementById('clear-log').addEventListener('click', () => {
+            logLines.length = 0;
+            logEl.textContent = '';
+        });
+    </script>
+</body>
+</html>

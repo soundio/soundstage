@@ -1,5 +1,5 @@
 /**
-Gain(transport, settings)
+Gain(transport, data)
 Creates a gain node with configurable level.
 **/
 
@@ -7,8 +7,8 @@ import toGain     from 'fn/to-gain.js';
 import NodeObject from '../modules/node-object.js';
 
 export default class Gain extends NodeObject {
-    constructor(transport, settings = {}) {
-        super(transport, new GainNode(transport.context, settings));
+    constructor(transport, data = {}) {
+        super(transport, data, new GainNode(transport.context, data));
     }
 
     static config = {

@@ -37,13 +37,13 @@ Transport (root parent)
        ├─ transformEvents() -> transport beats
        ├─ beatsToTimes()    -> AudioContext seconds (when downstream attached)
        ├─ #cued / #cuedControls (future stop pullback & seek-time control hold)
-       └─ #emitRange()      -> sorted Stream.push(i)
+       └─ #emitRange()      -> sorted Stream.push(event)
 ```
 
 Only sequencers with downstream consumers (`this[0]`) convert parent beats to
-AudioContext seconds, track emitted future stops/controls, sort, and emit slot
-indices — keeping nested children free to bubble beat-domain events cleanly up
-arbitrary nesting depths.
+AudioContext seconds, track emitted future stops/controls, sort, and emit
+pooled `Event` views — keeping nested children free to bubble beat-domain
+events cleanly up arbitrary nesting depths.
 
 Control-event handling:
 - **Ramp lookahead:** `linear` and `exponential` ramps affect `AudioParam`s
@@ -103,10 +103,8 @@ function matchesRamp(ramps, r, ev, addr) {
 }
 
 // Find latest control event for `param` at index < `endIndex`, or -1
-function findPrevControl(controlEvents, endIndex, param) {
-    for (let i = endIndex - 1; i >= 0; i--) {
-        if (unpackParam(controlEvents[i][2]) === param) return i;
-    }
+function findPrevControl(events, param, i) {
+    while (i--) if (unpackParam(events[i][2]) === param) return i;
     return -1;
 }
 
@@ -120,17 +118,17 @@ function findNextControl(controlEvents, startIndex, param, stopBeat) {
     return -1;
 }
 
-// Evaluate `param`'s value at `beat`, given `controlEvents[index]` is its latest event <= `beat`
-function evalControlValue(controlEvents, index, param, beat, rates, stopBeat) {
-    const ev    = controlEvents[index];
+// Evaluate `param`'s value at `beat`, given `events[index]` is its latest event <= `beat`
+function evalControlValue(events, index, param, beat, rates, stopBeat) {
+    const ev    = events[index];
     const b0    = ev[0];
     const curve = unpackCurve(ev[2]);
     const v0    = ev[3];
 
     // Hold freezes whatever value was in flight at b0
     if (curve === CURVES.hold) {
-        const prev = findPrevControl(controlEvents, index, param);
-        return prev >= 0 ? evalControlValue(controlEvents, prev, param, b0, rates, stopBeat) : undefined;
+        const prev = findPrevControl(events, param, index);
+        return prev >= 0 ? evalControlValue(events, prev, param, b0, rates, stopBeat) : undefined;
     }
 
     // Target approaches v0 exponentially with time constant ev[4]
@@ -138,10 +136,10 @@ function evalControlValue(controlEvents, index, param, beat, rates, stopBeat) {
         const dur = ev[4] || 0;
         if (dur <= 0) return v0;
 
-        const prev = findPrevControl(controlEvents, index, param);
+        const prev = findPrevControl(events, param, index);
         if (prev < 0) return undefined;
 
-        const vStart = evalControlValue(controlEvents, prev, param, b0, rates, stopBeat);
+        const vStart = evalControlValue(events, prev, param, b0, rates, stopBeat);
         if (vStart === undefined || beat <= b0) return vStart;
 
         const t0  = toParentLocation(rates, b0);
@@ -157,9 +155,9 @@ function evalControlValue(controlEvents, index, param, beat, rates, stopBeat) {
     if (beat <= b0) return v0;
 
     // Interpolate in parent-location space when a following linear/exponential ramp spans beat
-    const nextIdx = findNextControl(controlEvents, index + 1, param, stopBeat);
+    const nextIdx = findNextControl(events, index + 1, param, stopBeat);
     if (nextIdx >= 0) {
-        const next      = controlEvents[nextIdx];
+        const next      = events[nextIdx];
         const nextCurve = unpackCurve(next[2]);
         if (nextCurve === CURVES.linear || nextCurve === CURVES.exponential) {
             const t0    = toParentLocation(rates, b0);
@@ -293,6 +291,7 @@ transformEvents(events, i0, i1, rates, transform, origin)
 Transforms slots `[i0, i1)` in `events` in place from local beats into parent
 locations, applying `rates`, `transform`, and `origin`.
 */
+
 function transformEvents(events, i0, i1, rates, transform, origin) {
     if (i0 >= i1) return;
 
@@ -402,6 +401,7 @@ Converts slots `[i0, i1)` in `events` from `parent` locations (beats) into
 AudioContext seconds via `parent.timeAtBeat()`, including `duration` on
 `control` and `chord` events.
 */
+
 function beatsToTimes(events, i0, i1, parent) {
     const f64 = events.f64;
     const f32 = events.f32;
@@ -426,16 +426,7 @@ function beatsToTimes(events, i0, i1, parent) {
     }
 }
 
-/*
-priority(address)
-Matches sequence/modules/events/by-priority.js for live event types:
-higher priority sorts earlier when two events share the same timestamp.
-*/
-function priority(address) {
-    return address === TYPES.stop ? 2 :
-        address === TYPES.start ? 1 :
-        0 ;
-}
+
 
 /*
 sortIndices(indices, count, events)
@@ -443,6 +434,13 @@ Insertion-sorts `indices[0..count-1]` in ascending time order, breaking ties
 by descending event priority (stop before start before control/chord), matching
 sequence/modules/events/by-priority.js. Stable for equal priority.
 */
+
+function priority(address) {
+    return address === TYPES.stop ? 2 :
+        address === TYPES.start ? 1 :
+        0 ;
+}
+
 function sortIndices(indices, count, events) {
     const f64 = events.f64;
     const u16 = events.u16;
@@ -837,6 +835,7 @@ export default class Sequencer extends Stream {
     Converts a parent `location` to a local beat within `.sequence`, accounting
     for `.startLocation`, `.startBeat`, `#transform`, and rate events.
     **/
+
     beatAtLocation(location) {
         // Update rates if sequence events have changed
         this.#syncMeta();
@@ -848,6 +847,7 @@ export default class Sequencer extends Stream {
     Converts a local `beat` within `.sequence` to a location in `.parent`,
     accounting for rate events, `#transform`, `.startBeat`, and `.startLocation`.
     **/
+
     locationAtBeat(beat) {
         // Update rates if sequence events have changed
         this.#syncMeta();
@@ -870,6 +870,7 @@ export default class Sequencer extends Stream {
     Converts a local `beat` within `.sequence` to AudioContext time in seconds
     by bubbling `.locationAtBeat(beat)` up through `.parent.timeAtBeat()`.
     **/
+
     timeAtBeat(beat) {
         return this.parent.timeAtBeat(this.locationAtBeat(beat));
     }
@@ -879,6 +880,7 @@ export default class Sequencer extends Stream {
     Converts an AudioContext `time` in seconds to a local beat within
     `.sequence` via `.parent.beatAtTime()` and `.beatAtLocation()`.
     **/
+
     beatAtTime(time) {
         return this.beatAtLocation(this.parent.beatAtTime(time));
     }
@@ -889,6 +891,7 @@ export default class Sequencer extends Stream {
     already running, retriggers by cancelling any pending `.stop(location)` and
     scheduling a `.seek(location, beat)`. Warns on duplicate identical calls.
     **/
+
     start(location = 0, beat = 0) {
         // Already running: either warn on duplicate call or retrigger via seek()
         if (this.startLocation !== undefined) {
@@ -937,6 +940,7 @@ export default class Sequencer extends Stream {
 
     When called while idle, updates `.startBeat` without starting playback.
     **/
+
     seek(location, beat = 0) {
         // Idle: cue startBeat for the next start() call
         if (this.startLocation === undefined) {
@@ -988,6 +992,7 @@ export default class Sequencer extends Stream {
     emits immediately. When `location` is omitted, flushes immediately and
     permanently stops the stream (`super.stop()`).
     **/
+
     stop(location) {
         // No location: flush active stops, cued stops & children immediately and close stream
         if (location === undefined) {
@@ -996,12 +1001,14 @@ export default class Sequencer extends Stream {
             this.#flushCut(this.#lastLocation, true);
             this.#commitBeats(startIndex, this.#events.size, Infinity);
             this.#flushPendingCued(cutTime, Infinity, false);
-            if (this[0]) this.#emitRange(startIndex, this.#events.size);
 
+            // Transition to idle before emitting so a throwing consumer cannot wedge playback
             this.startLocation = undefined;
             this.stopLocation  = undefined;
             this.#seekLocation = undefined;
             this.#frontier     = undefined;
+
+            if (this[0]) this.#emitRange(startIndex, this.#events.size);
             return super.stop();
         }
 
@@ -1022,12 +1029,14 @@ export default class Sequencer extends Stream {
             this.#flushCut(location, false);
             this.#commitBeats(startIndex, this.#events.size, nowTime);
             this.#flushPendingCued(cutTime, nowTime, false);
-            if (this[0]) this.#emitRange(startIndex, this.#events.size);
 
+            // Transition to idle before emitting so a throwing consumer cannot wedge playback
             this.startLocation = undefined;
             this.stopLocation  = undefined;
             this.#seekLocation = undefined;
             this.#frontier     = undefined;
+
+            if (this[0]) this.#emitRange(startIndex, this.#events.size);
             return this;
         }
 
@@ -1041,10 +1050,10 @@ export default class Sequencer extends Stream {
     writing live events into `#events` transformed into `.parent` locations.
     Drives nested sequences via `child.push(frame)`. If downstream consumers
     are attached (`this[0]`), converts parent locations to AudioContext seconds,
-    sorts by `(time, priority)`, and pushes slot indices downstream.
+    sorts by `(time, priority)`, and pushes pooled `Event` views downstream.
     **/
+
     push(frame) {
-        // Parent frame bounds [b1, b2)
         const { b1, b2 } = frame;
         const startLoc   = this.startLocation;
 
@@ -1126,28 +1135,36 @@ export default class Sequencer extends Stream {
 
         // Convert remaining beat slots to seconds, maintain cued events, and emit
         const nowTime = this[0] ? this.#getNowTime(b1, true) : Infinity;
+        // Prune elapsed cued stops/controls before appending new ones so #cued cannot deadlock
+        if (!didSeek && !stopping) {
+            this.#flushPendingCued(undefined, nowTime, false);
+        }
         this.#commitBeats(commitStart, this.#events.size, nowTime);
-        if (!didSeek || stopping) {
-            const cutTime = stopping && this[0] ? this.parent.timeAtBeat(stopLoc) : undefined;
+        if (stopping) {
+            const cutTime = this[0] ? this.parent.timeAtBeat(stopLoc) : undefined;
             this.#flushPendingCued(cutTime, nowTime, false);
         }
-        if (this[0]) this.#emitRange(startIndex, this.#events.size);
-
-        // Return to idle once stopLocation is reached (staying piped for reuse)
+        // Return to idle before emitting once stopLocation is reached (staying piped for reuse)
         if (stopping) {
             this.startLocation = undefined;
             this.stopLocation  = undefined;
             this.#seekLocation = undefined;
             this.#frontier     = undefined;
         }
+        if (this[0]) this.#emitRange(startIndex, this.#events.size);
     }
 
     // Current lookahead scheduling frontier in parent location space, or undefined
     #getFrontier() {
         const parent = this.parent;
-        // Live Transport: Frames.currentTime starts at 0 and is > 0 once at least one frame has run
+        // Live Transport: Frames.currentTime starts at 0 and lags at frame.t1 while
+        // Stream.push() is still notifying post-sequencer frame listeners; never
+        // under-report below #frontier already processed by this sequencer.
         if (parent.frames && parent.status !== 'idle' && parent.frames.currentTime) {
-            return parent.beatAtTime(parent.frames.currentTime);
+            const frameFrontier = parent.beatAtTime(parent.frames.currentTime);
+            return this.#frontier !== undefined && this.#frontier > frameFrontier ?
+                this.#frontier :
+                frameFrontier ;
         }
         return this.#frontier;
     }
@@ -1157,7 +1174,7 @@ export default class Sequencer extends Stream {
         const parent = this.parent;
         // Live Transport: never prune ahead of speaker outputTime or context.currentTime
         if (parent.timeAtDomTime) {
-            const domNow = parent.timeAtDomTime();
+            const domNow = parent.timeAtDomTime(performance.now());
             const ctxNow = parent.context ? parent.context.currentTime : domNow;
             return domNow < ctxNow ? domNow : ctxNow;
         }
@@ -1169,10 +1186,13 @@ export default class Sequencer extends Stream {
         return parent.timeAtBeat(fallbackLocation);
     }
 
-    // Record future stops in #cued (lazy) and immediately release past stop ids
+    // Record future stops in #cued (lazy, capped at 1/4 of main Events cap) and release past ids
     #trackStops(i0, i1, nowTime) {
         if (i0 >= i1) return;
-        if (!this.#cued) this.#cued = new Events(16, 1024);
+        if (!this.#cued) {
+            const cap = Math.max(16, (this.#events.buffer.maxByteLength / BYTES) >>> 2);
+            this.#cued = new Events(16, cap);
+        }
         trackStops(this.#cued, this.#events, i0, i1, this.#identifier, nowTime);
     }
 
@@ -1413,8 +1433,11 @@ export default class Sequencer extends Stream {
 
         const events = this.sequence.events;
 
-        // Lazily allocate local #stops buffer if needed by readEvent
-        if (!this.#stops) this.#stops = new Events(16, 1024);
+        // Lazily allocate local #stops buffer (capped at 1/4 of main Events cap)
+        if (!this.#stops) {
+            const cap = Math.max(16, (this.#events.buffer.maxByteLength / BYTES) >>> 2);
+            this.#stops = new Events(16, cap);
+        }
 
         // 1. Binary-search for first local event at or after b1
         let i = getIndexAtBeat(events, b1);
@@ -1620,9 +1643,13 @@ export default class Sequencer extends Stream {
         const count = endIndex - startIndex;
         if (count <= 0) return;
 
+        const events = this.#events;
+
         // Single event needs no sorting
         if (count === 1) {
-            Stream.push(this, startIndex);
+            const event = events.at(startIndex);
+            Stream.push(this, event);
+            event.release();
             return;
         }
 
@@ -1634,12 +1661,14 @@ export default class Sequencer extends Stream {
             order = this.#order = new Int32Array(len);
         }
 
-        // Sort slot indices by (time, priority) and push downstream in order
+        // Sort slot indices by (time, priority) and push pooled views in order
         for (let k = 0; k < count; k++) order[k] = startIndex + k;
-        sortIndices(order, count, this.#events);
+        sortIndices(order, count, events);
 
         for (let k = 0; k < count; k++) {
-            Stream.push(this, order[k]);
+            const event = events.at(order[k]);
+            Stream.push(this, event);
+            event.release();
         }
     }
 

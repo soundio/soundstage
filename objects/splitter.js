@@ -1,14 +1,14 @@
 /**
-Splitter(transport, settings)
+Splitter(transport, data)
 Creates a channel splitter node that separates a multi-channel audio source into individual channels.
 **/
 
 import NodeObject from '../modules/node-object.js';
 
 export default class Splitter extends NodeObject {
-    constructor(transport, settings = {}) {
+    constructor(transport, data = {}) {
         // Create the ChannelSplitterNode and pass it to NodeObject constructor
-        super(transport, new ChannelSplitterNode(transport.context, settings));
+        super(transport, data, new ChannelSplitterNode(transport.context, data));
     }
 
     static config = {
