@@ -10,6 +10,7 @@ import {
     automate,
     getAutomation,
     purgeAutomation,
+    purgeBeatsCache,
     getValueAtTime,
     beatAtTimeOfAutomation,
     timeAtBeatOfAutomation
@@ -338,8 +339,11 @@ console.log('Transport.stop()', this.stopTime);
             throw new Error(`Transport: attempt to set .tempo – not a number (${ tempo })`);
         }
 
-        if (this.status === 'running') {
-            automate(this.#node.offset, this.context.currentTime, CURVES.set, tempo / 60);
+        if (this.status !== 'idle') {
+            // Schedule rate step at currentTime (or cued startTime) and purge stale lookahead beat cache
+            const at = this.context.currentTime > this.startTime ? this.context.currentTime : this.startTime;
+            automate(this.#node.offset, at, CURVES.set, tempo / 60);
+            purgeBeatsCache(this.#beatsCache, at);
         }
         else {
             this.#rate = tempo / 60;

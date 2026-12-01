@@ -1,7 +1,5 @@
 
 import Data    from 'fn/data.js';
-import dB      from 'fn/to-db.js';
-import toGain  from 'fn/to-gain.js';
 import { createContext }     from '../../modules/context.js';
 import { calculateArrayRMS } from '../../nodes/waveshaper/fns.js';
 import { calculatePercussiveLUFS, calculateTruePeak, calculateDynamicRange, detectTransients } from '../../modules/dsp/detect.js';

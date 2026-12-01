@@ -11,6 +11,8 @@ how they map across note and velocity (gain) ranges. See
 |---|---|---|
 | `name` | `string` | Human-readable instrument name. |
 | `author` | `string` | Attribution / author metadata. |
+| `url` | `string` | Canonical URL of the sample map itself. |
+| `base` | `string` | Optional base URL used to resolve relative region `src` / `srclow` paths (falls back to `url` or the fetched JSON URL). |
 | `detuneable` | `boolean` | *(Draft — naming TBD)* Whether voices wire an audio-rate `detune` bus to each `AudioBufferSourceNode.detune`. Defaults to `true`. |
 | `regions` | `Array<Region>` | List of sample regions matched on note onset. |
 
@@ -38,8 +40,8 @@ responds to:
 
 | Property | Type | Default | Description |
 |---|---|---|---|
-| `src` / `url` | `string` | — | Path or URL to the full-quality audio file (e.g. `.wav`). Relative paths resolve against the sample map JSON URL. |
-| `srclow` / `urlloq` | `string` | — | Optional lower-bandwidth asset (e.g. `.m4a`). Preferred by `SampleMap` when present, falling back to `src` / `url`. |
+| `src` | `string` | — | Path or URL to the full-quality audio file (e.g. `.wav`). Relative paths resolve against `base` (falling back to `url`). Legacy `url` is converted to `src` on import. |
+| `srclow` | `string` | — | Optional lower-bandwidth asset (e.g. `.m4a`). Preferred by `SampleMap` when present, falling back to `src`. Legacy `urlloq` is converted to `srclow` on import. |
 | `frequency` | `number \| string` | `undefined` | Root pitch of the recorded sample (Hz or note name such as `"C4"`, `"Bb1"`). Used to compute `playbackRate` for pitched notes; omit for unpitched one-shots. |
 | `gain` | `number` | `1` | Per-region linear gain trim. |
 | `attack` | `number` | `0` | Attack duration in seconds (`attackAtTime`). |

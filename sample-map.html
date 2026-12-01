@@ -211,6 +211,8 @@
                     element.peaks = [data.truePeak]
                 })() }</canvas>
             </td>
+            <!-- lufs -->
+            <td class="code-text right-align" style="color:#0095e3;">${ data.lufs && dB(data.lufs).toFixed(1) }<abbr class="unit-abbr">dB</abbr></td>
             <!-- peak -->
             <td class="code-text right-align ${ data.peak > 1 ? 'error-fg' : '' }">${ data.peak && dB(data.peak).toFixed(1) }<abbr class="unit-abbr">dB</abbr></td>
             <!-- normalise -->
@@ -271,8 +273,9 @@
                     <th class="right-align" style="width: 4.5rem;">freq</th>
                     <th style="width: 16rem;">note range</th>
                     <th class="right-align" style="width: 4.5rem;">gain</th>
-                    <th style="width: 7.875rem;">levels</th>
-                    <th class="right-align" style="width: 4.5rem;">peak</th>
+                    <th style="width: 7.5rem;">levels</th>
+                    <th class="right-align" style="width: 4rem;"></th>
+                    <th class="right-align" style="width: 4rem;"></th>
                     <th style="width: 1.875rem;"></th>
                     <th style="width: 7.875rem;">gain range</th>
                     <th class="right-align" style="width: 4.5rem;">attack</th>

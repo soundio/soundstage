@@ -182,6 +182,7 @@ const { default: Subtract1 }  = await import('../subtract-1.js');
 const { default: Monophonic } = await import('../monophonic.js');
 const { default: Polyphonic } = await import('../../objects/polyphonic.js');
 const { default: Events }     = await import('../../modules/events.js');
+const { default: requestBuffer, getBuffer } = await import('../../modules/request-buffer.js');
 const { t60 }                 = await import('../../modules/constants.js');
 
 // Register custom voice nodes if not already registered
@@ -692,5 +693,394 @@ Deno.test('Polyphonic STEALGUARD (0.005s) protects fresh voices and drops simult
     finally {
         Polyphonic.maxVoices = prevMax;
         globalThis.fetch     = origFetch;
+    }
+});
+
+Deno.test('SampleMap staggers overlapping region.offset starts by pitch-scaled lead without chopping buffer start', async () => {
+    const context   = createMockContext(0);
+    const urlA      = 'https://example.test/sample-a.wav';
+    const urlB      = 'https://example.test/sample-b.wav';
+    const urlC      = 'https://example.test/sample-c.wav';
+    const origFetch = globalThis.fetch;
+
+    globalThis.fetch = () => Promise.resolve({
+        ok:          true,
+        status:      200,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(8))
+    });
+
+    try {
+        // 1. Same-pitch stack A=2ms, B=3ms, C=5ms: C plays first (+0ms), B after +2ms, A after +3ms, all from 0
+        const stackRegions = [
+            { src: urlA, frequency: 'C4', offset: 0.002, gain: 1, attack: 0, release: 0.2 },
+            { src: urlB, frequency: 'C4', offset: 0.003, gain: 1, attack: 0, release: 0.2 },
+            { src: urlC, frequency: 'C4', offset: 0.005, gain: 1, attack: 0, release: 0.2 }
+        ];
+        await SampleMap.preloadData(context, { regions: stackRegions });
+        const stack = new SampleMap(context, { regions: stackRegions, detuneable: false });
+
+        stack.start(1.0, 60, 0.8);
+        is(context._bufferNodes.length, 3);
+        approx(context._bufferNodes[0].started[0][0], 1.003, 1e-6); // A delayed by 5 - 2 = 3ms
+        is(context._bufferNodes[0].started[0][1],     0);           // plays from start of file (0)
+        approx(context._bufferNodes[1].started[0][0], 1.002, 1e-6); // B delayed by 5 - 3 = 2ms
+        is(context._bufferNodes[1].started[0][1],     0);
+        approx(context._bufferNodes[2].started[0][0], 1.000, 1e-6); // C plays immediately
+        is(context._bufferNodes[2].started[0][1],     0);
+
+        // 2. Mid-note chase (0.05s into note at unity pitch): buffer offsets stay phase-locked (0.047, 0.048, 0.050)
+        stack.start(2.0, 60, 0.8, 0.05);
+        is(context._bufferNodes.length, 6);
+        approx(context._bufferNodes[3].started[0][0], 2.0,   1e-6);
+        approx(context._bufferNodes[3].started[0][1], 0.047, 1e-6);
+        approx(context._bufferNodes[4].started[0][1], 0.048, 1e-6);
+        approx(context._bufferNodes[5].started[0][1], 0.050, 1e-6);
+
+        // 3. Cross-pitch transposition (C4 & E4 both offset 4ms, played at D4 = MIDI 62)
+        //    rateA = 2^(+2/12), rateB = 2^(-2/12); leadA = 0.004 / rateA, leadB = 0.004 / rateB
+        const crossRegions = [
+            { src: urlA, frequency: 'C4', offset: 0.004, gain: 1, attack: 0, release: 0.2 },
+            { src: urlB, frequency: 'E4', offset: 0.004, gain: 1, attack: 0, release: 0.2 }
+        ];
+        const cross = new SampleMap(context, { regions: crossRegions, detuneable: false });
+        cross.start(3.0, 62, 0.8);
+        is(context._bufferNodes.length, 8);
+        const rateA     = Math.pow(2,  2 / 12);
+        const rateB     = Math.pow(2, -2 / 12);
+        const expectedA = 3.0 + (0.004 / rateB - 0.004 / rateA);
+        approx(context._bufferNodes[6].started[0][0], expectedA, 1e-5);
+        approx(context._bufferNodes[7].started[0][0], 3.0,       1e-6);
+
+        // 4. Negative offsets work seamlessly: A=-2ms, B=+3ms -> B starts at +0ms, A at +5ms
+        const negRegions = [
+            { src: urlA, frequency: 'C4', offset: -0.002, gain: 1, attack: 0, release: 0.2 },
+            { src: urlB, frequency: 'C4', offset:  0.003, gain: 1, attack: 0, release: 0.2 }
+        ];
+        const neg = new SampleMap(context, { regions: negRegions, detuneable: false });
+        neg.start(4.0, 60, 0.8);
+        is(context._bufferNodes.length, 10);
+        approx(context._bufferNodes[8].started[0][0], 4.005, 1e-6);
+        approx(context._bufferNodes[9].started[0][0], 4.000, 1e-6);
+
+        // 5. Stopping between staggered starts cancels not-yet-started source silently via stop(0)
+        neg.stop(4.002);
+        is(context._bufferNodes[8].stopped[0],     0);          // A (starts at 4.005) cancelled silently
+        approx(context._bufferNodes[9].stopped[0], 4.202, 1e-6); // B (started at 4.000) releases normally
+
+        stack.destroy();
+        cross.destroy();
+        neg.destroy();
+    }
+    finally {
+        globalThis.fetch = origFetch;
+    }
+});
+
+Deno.test('SampleMap crossfades gainrange in log (dB) space with 0.5 at geometric midpoint and linear fallback at 0', async () => {
+    const context   = createMockContext(0);
+    const urlSoft   = 'https://example.test/vel-soft.wav';
+    const urlLoud   = 'https://example.test/vel-loud.wav';
+    const urlZero   = 'https://example.test/vel-zero.wav';
+    const origFetch = globalThis.fetch;
+
+    globalThis.fetch = () => Promise.resolve({
+        ok:          true,
+        status:      200,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(8))
+    });
+
+    const toGain = (db) => Math.pow(10, db / 20);
+
+    try {
+        // Two complementary velocity layers crossfading over a 12 dB wing [-18 dB .. -6 dB]
+        const regions = [
+            { src: urlSoft, frequency: 'C4', gain: 1, gainrange: [0, 0, '-18dB', '-6dB'],     noterange: [56, 60, 64, 68] },
+            { src: urlLoud, frequency: 'C4', gain: 1, gainrange: ['-18dB', '-6dB', '0dB', 4], noterange: [56, 60, 64, 68] }
+        ];
+        await SampleMap.preloadData(context, { regions });
+        const sample = new SampleMap(context, { regions, detuneable: false });
+
+        // Helper to read the latest scheduled gain level of the last N created gain nodes
+        function latestLevels(count) {
+            return context._gainNodes
+                .slice(-count)
+                .map((gn) => gn.gain.calls[gn.gain.calls.length - 1][1]);
+        }
+
+        // 1. At exact dB midpoint (-12 dB), both layers get exact 0.5 * gain (summing to 1.0 * gain)
+        const midGain = toGain(-12);
+        sample.start(1.0, 62, midGain);
+        let [softMid, loudMid] = latestLevels(2);
+        approx(softMid / midGain, 0.5, 1e-6);
+        approx(loudMid / midGain, 0.5, 1e-6);
+        approx((softMid + loudMid) / midGain, 1.0, 1e-6);
+
+        // 2. At -15 dB (1/4 across the 12 dB fade), weights are 0.75 soft / 0.25 loud
+        const q1Gain = toGain(-15);
+        sample.start(2.0, 62, q1Gain);
+        let [softQ1, loudQ1] = latestLevels(2);
+        approx(softQ1 / q1Gain, 0.75, 1e-6);
+        approx(loudQ1 / q1Gain, 0.25, 1e-6);
+        approx((softQ1 + loudQ1) / q1Gain, 1.0, 1e-6);
+
+        // 3. At -9 dB (3/4 across the 12 dB fade), weights are 0.25 soft / 0.75 loud
+        const q3Gain = toGain(-9);
+        sample.start(3.0, 62, q3Gain);
+        let [softQ3, loudQ3] = latestLevels(2);
+        approx(softQ3 / q3Gain, 0.25, 1e-6);
+        approx(loudQ3 / q3Gain, 0.75, 1e-6);
+        approx((softQ3 + loudQ3) / q3Gain, 1.0, 1e-6);
+
+        // 4. Noterange fade remains linear in MIDI note space (midpoint 58 of [56, 60] -> 0.5)
+        sample.start(4.0, 58, midGain);
+        let [softNote, loudNote] = latestLevels(2);
+        approx(softNote / midGain, 0.25, 1e-6); // 0.5 note fade * 0.5 gain fade
+        approx(loudNote / midGain, 0.25, 1e-6);
+
+        // 5. Fade-in starting from 0 (-∞ dB) falls back gracefully to linear without NaN/-Infinity
+        const zeroRegions = [
+            { src: urlZero, frequency: 'C4', gain: 1, gainrange: [0, 0.25, 1, 1] }
+        ];
+        await SampleMap.preloadData(context, { regions: zeroRegions });
+        const zeroSample = new SampleMap(context, { regions: zeroRegions, detuneable: false });
+        zeroSample.start(5.0, 60, 0.125);
+        const [zeroLvl] = latestLevels(1);
+        approx(zeroLvl / 0.125, 0.5, 1e-6);
+
+        sample.destroy();
+        zeroSample.destroy();
+    }
+    finally {
+        globalThis.fetch = origFetch;
+    }
+});
+
+Deno.test('SampleMap resolves relative region URLs against base (with fallback to canonical url)', async () => {
+    const context   = createMockContext(0);
+    const fetched   = [];
+    const origFetch = globalThis.fetch;
+
+    globalThis.fetch = (url) => {
+        fetched.push(url);
+        if (String(url).endsWith('.json')) {
+            return Promise.resolve({
+                ok:      true,
+                status:  200,
+                headers: new Headers({ 'content-type': 'application/json' }),
+                json:    () => Promise.resolve({
+                    name:    'Remote With Base',
+                    url:     'https://cdn.example.test/kits/drums.json',
+                    base:    './audio/',
+                    regions: [{ url: 'kick.wav', srclow: 'kick.m4a', frequency: 'C2' }]
+                })
+            });
+        }
+        return Promise.resolve({
+            ok:          true,
+            status:      200,
+            arrayBuffer: () => Promise.resolve(new ArrayBuffer(8))
+        });
+    };
+
+    try {
+        // 1. Inline regions with canonical url only (legacy url/urlloq converted to src/srclow on import)
+        const urlOnlyData = {
+            url:     'https://cdn.example.test/VCSL/piano.json',
+            regions: [{ url: './piano/C4.wav', urlloq: './piano/C4.m4a', frequency: 'C4' }]
+        };
+        await SampleMap.preloadData(context, urlOnlyData);
+        const urlOnlySample = new SampleMap(context, urlOnlyData);
+
+        is(urlOnlySample.url, 'https://cdn.example.test/VCSL/piano.json');
+        is(urlOnlySample.base, undefined);
+        // Authored relative paths remain untouched on regions while resolved URLs are fetched
+        is(urlOnlySample.regions[0].src, './piano/C4.wav');
+        is(urlOnlySample.regions[0].srclow, './piano/C4.m4a');
+        is(urlOnlySample.regions[0].url, undefined);
+        is(urlOnlySample.regions[0].urlloq, undefined);
+        is(fetched.includes('https://cdn.example.test/VCSL/piano/C4.m4a'), true);
+
+        // 2. Inline regions with both canonical url and explicit base overriding sample location
+        const baseOverrideData = {
+            url:     'https://sound.io/maps/my-piano.json',
+            base:    'https://cdn.example.test/samples/',
+            regions: [{ src: './upright/A4.wav', frequency: 'A4' }]
+        };
+        await SampleMap.preloadData(context, baseOverrideData);
+        const baseSample = new SampleMap(context, baseOverrideData);
+
+        is(baseSample.url, 'https://sound.io/maps/my-piano.json');
+        is(baseSample.base, 'https://cdn.example.test/samples/');
+        is(baseSample.regions[0].src, './upright/A4.wav');
+        is(fetched.includes('https://cdn.example.test/samples/upright/A4.wav'), true);
+
+        // Verify start() resolves relative region URL synchronously against base
+        const prevCount = context._bufferNodes.length;
+        baseSample.start(0, 69, 1);
+        is(context._bufferNodes.length, prevCount + 1);
+
+        // 3. JSON loaded via src whose relative `base` resolves against canonical `url`
+        const mapUrl = 'https://cdn.example.test/kits/drums.json';
+        await SampleMap.preloadData(context, { src: mapUrl });
+        const remoteSample = new SampleMap(context, { src: mapUrl });
+
+        is(remoteSample.url, 'https://cdn.example.test/kits/drums.json');
+        is(remoteSample.base, 'https://cdn.example.test/kits/audio/');
+        is(remoteSample.regions[0].src, 'kick.wav');
+        is(remoteSample.regions[0].srclow, 'kick.m4a');
+        is(remoteSample.regions[0].url, undefined);
+        is(fetched.includes('https://cdn.example.test/kits/audio/kick.m4a'), true);
+
+        urlOnlySample.destroy();
+        baseSample.destroy();
+        remoteSample.destroy();
+    }
+    finally {
+        globalThis.fetch = origFetch;
+    }
+});
+
+Deno.test('SampleMap caches parsed inline data across instances, shares live mutations, and keeps .regions read-only', async () => {
+    const context   = createMockContext(0);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = () => Promise.resolve({
+        ok:          true,
+        status:      200,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(8))
+    });
+
+    try {
+        const inlineData = {
+            name:    'Shared Inline Map',
+            base:    'https://cdn.example.test/shared/',
+            regions: [{ src: 'note.wav', frequency: 'A4', gain: 0.5 }]
+        };
+
+        await SampleMap.preloadData(context, inlineData);
+        const solo   = new SampleMap(context, inlineData);
+        const pooled = new SampleMap(context, inlineData);
+
+        // Solo and pooled instances share the exact same cloned regions array (raw JSON untouched)
+        is(solo.regions, pooled.regions);
+        is(solo.regions[0] !== inlineData.regions[0], true);
+        is(solo.regions[0].frequency, 440);
+        is(inlineData.regions[0].frequency, 'A4');
+
+        // .regions has no setter
+        throws(() => { solo.regions = []; }, TypeError);
+
+        // Mutating solo.regions and solo.base is immediately visible to pooled voice
+        solo.regions[0].gain = 0.25;
+        solo.base            = 'https://cdn.example.test/shared/';
+        is(pooled.regions[0].gain, 0.25);
+
+        // Playback on pooled voice picks up mutated gain synchronously
+        const beforeGains = context._gainNodes.length;
+        pooled.start(0, 69, 1);
+        const regionGain = context._gainNodes[beforeGains];
+        approx(regionGain.gain.value, 0.25, 1e-6);
+
+        solo.destroy();
+        pooled.destroy();
+    }
+    finally {
+        globalThis.fetch = origFetch;
+    }
+});
+
+Deno.test('SampleMap allocates .detune lazily only when accessed by voice graph connections', async () => {
+    const context   = createMockContext(0);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = () => Promise.resolve({
+        ok:          true,
+        status:      200,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(8))
+    });
+
+    try {
+        const data = { regions: [{ src: 'https://cdn.example.test/lazy/hit.wav', frequency: 440 }] };
+        await SampleMap.preloadData(context, data);
+
+        // Without connecting samples.detune, only the single output GainNode is allocated
+        const g0       = context._gainNodes.length;
+        const unbent   = new SampleMap(context, data);
+        is(context._gainNodes.length, g0 + 1);
+        unbent.start(0, 69, 1);
+        is(context._bufferNodes[context._bufferNodes.length - 1].detune.calls.length, 0);
+
+        // Accessing .detune (as Graph does for ['detune', 'samples.detune']) allocates the detune bus lazily
+        const beforeDetune = context._gainNodes.length;
+        const detuneBus    = unbent.detune;
+        is(context._gainNodes.length, beforeDetune + 1);
+        is(unbent.detune, detuneBus);
+
+        unbent.start(0.1, 69, 1);
+        is(detuneBus.connected.length, 1);
+
+        unbent.destroy();
+    }
+    finally {
+        globalThis.fetch = origFetch;
+    }
+});
+
+Deno.test('requestBuffer evicts rejected fetches so retries succeed and populate getBuffer()', async () => {
+    const context   = createMockContext(0);
+    const url       = 'https://cdn.example.test/flaky/sample.wav';
+    const origFetch = globalThis.fetch;
+    let attempts    = 0;
+
+    globalThis.fetch = () => {
+        attempts++;
+        if (attempts === 1) {
+            return Promise.resolve({ ok: false, status: 503 });
+        }
+        return Promise.resolve({
+            ok:          true,
+            status:      200,
+            arrayBuffer: () => Promise.resolve(new ArrayBuffer(8))
+        });
+    };
+
+    try {
+        // First request fails and must not poison cache
+        let failed = false;
+        try { await requestBuffer(context, url); }
+        catch (_) { failed = true; }
+        is(failed, true);
+        is(getBuffer(context, url), undefined);
+
+        // Second request retries cleanly and populates synchronous getBuffer()
+        const buffer = await requestBuffer(context, url);
+        is(attempts, 2);
+        is(getBuffer(context, url), buffer);
+    }
+    finally {
+        globalThis.fetch = origFetch;
+    }
+});
+
+Deno.test('Monophonic.reset() delegates to child SampleMap.reset()', async () => {
+    const context   = createMockContext(0);
+    const origReset = SampleMap.reset;
+    let resetCalls  = 0;
+
+    SampleMap.reset = (node, args) => {
+        resetCalls++;
+        return origReset(node, args);
+    };
+
+    try {
+        const voice = new Monophonic(context, {
+            nodes:       { source: { type: 'sample', data: {} } },
+            connections: [['source', 'output']]
+        });
+
+        Monophonic.reset(voice);
+        is(resetCalls, 1);
+        voice.destroy();
+    }
+    finally {
+        SampleMap.reset = origReset;
     }
 });

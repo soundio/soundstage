@@ -182,15 +182,19 @@ export default class Monophonic extends Graph {
 
     /**
     Monophonic.reset(node)
-    Resets a pooled voice and its `Playable` child nodes back to idle state.
+    Resets a pooled voice and its `Playable` child nodes back to idle state,
+    delegating to each child constructor's static `.reset()` when defined.
     **/
     static reset(node) {
         Playable.reset(node);
 
-        // Reset each Playable child node so pooled reuse starts clean
+        // Reset each Playable child node via its own static reset() when available
         const playables = node.#playables;
         for (let i = 0; i < playables.length; i++) {
-            Playable.reset(playables[i]);
+            const child = playables[i];
+            const Ctor  = child.constructor;
+            if (typeof Ctor.reset === 'function') Ctor.reset(child);
+            else Playable.reset(child);
         }
 
         return node;
