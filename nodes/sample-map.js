@@ -129,7 +129,6 @@ function parseRegions(regions) {
         // Clone region so cached requestData JSON is never mutated in place
         const parsed = assign({
             gain:    1,
-            offset:  0,
             attack:  0,
             release: 0,
             mute:    0

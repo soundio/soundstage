@@ -1084,3 +1084,22 @@ Deno.test('Monophonic.reset() delegates to child SampleMap.reset()', async () =>
         SampleMap.reset = origReset;
     }
 });
+
+Deno.test('Polyphonic exposes output gain as .gain without shadowing StageObject.output()', () => {
+    const context   = createMockContext(0);
+    const transport = { context, frames: new Stream() };
+    const poly      = new Polyphonic(transport, {
+        gain:  0.75,
+        voice: {
+            nodes:       { osc: { type: 'tone', data: { attack: 0, release: 0.1 } } },
+            connections: [['osc', 'output']]
+        }
+    });
+
+    // .gain exposes the output GainNode AudioParam and .output('monitor') works unshadowed
+    is(poly.gain.value, 0.75);
+    is(typeof poly.output, 'function');
+    is(poly.output('monitor') instanceof Stream, true);
+
+    poly.destroy();
+});

@@ -7,11 +7,18 @@ import toDashCase        from 'fn/to-dash-case.js';
 import DefaultInput      from './object/default-input.js';
 import enumerableToJSON  from './object/enumerable-to-json.js';
 import ParamSignal       from './param-signal.js';
-import { toInOutNumber, toInOutName } from './io.js';
+import { IO, toInOutNumber, toInOutName } from './io.js';
 import { isAudioParamLike, isAudioParam } from './param.js';
 
 
 const define = Object.defineProperties;
+
+// Hot pass-through stream used for lazily-created monitor outputs
+class PassStream extends Stream {
+    push(value) {
+        Stream.push(this, value);
+    }
+}
 
 
 function createInOut(object, id, isInput) {
@@ -172,7 +179,20 @@ export default class StageObject {
     name), or `null` if no such output is declared.
     **/
     output(o = 0) {
-        return this.#outputs.get(toInOutNumber(o)) || null;
+        const id   = toInOutNumber(o);
+        let stream = this.#outputs.get(id);
+
+        // Lazily expose 'monitor' (25) as a pass-through tap of input(0) when not explicitly declared
+        if (!stream && id === IO.monitor) {
+            const input = this.#inputs.get(0);
+            if (input) {
+                stream = new PassStream();
+                registerInOutStream(this, this.#outputs, id, stream);
+                input.pipe(stream);
+            }
+        }
+
+        return stream || null;
     }
 
     destroy() {

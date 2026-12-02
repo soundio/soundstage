@@ -90,7 +90,8 @@ export default class Polyphonic extends AudioObject {
         const detune     = this.#detune     = new GainNode(context, { gain: 100 });
         const modulation = this.#modulation = new ConstantSourceNode(context, { offset: 0 });
         const output     = this.#output     = new GainNode(context, {
-            gain:                  data.output !== undefined ? data.output : 1,
+            gain:                  data.gain !== undefined ? data.gain :
+                                   data.output !== undefined ? data.output : 1,
             channelCount:          2,
             channelCountMode:      'explicit',
             channelInterpretation: 'speakers'
@@ -100,11 +101,11 @@ export default class Polyphonic extends AudioObject {
         connect(pitch, detune, sink);
         connect(modulation, sink);
 
-        // Expose instrument-level AudioParams directly on this object
+        // Expose instrument-level AudioParams directly on this object (keep .output() unshadowed)
         define(this, {
             pitch:      { value: pitch.offset,      enumerable: false },
             modulation: { value: modulation.offset, enumerable: false },
-            output:     { value: output.gain,       enumerable: true }
+            gain:       { value: output.gain,       enumerable: true }
         });
 
         // Pool of monophonic voices; wired on checkout and disconnected when idle
@@ -447,7 +448,7 @@ export default class Polyphonic extends AudioObject {
     }
 
     static config = {
-        output: {
+        gain: {
             min:     0,
             max:     2,
             default: 1,

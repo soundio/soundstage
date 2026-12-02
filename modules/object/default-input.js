@@ -74,17 +74,17 @@ export default class DefaultInput extends Stream {
                     break;
                 }
 
-                const pitch = event[2];
-                const gain  = event[3];
-                const id    = event.events.u8[Event.BYTES * event.index + 23];
-
-                // Clamp past onset times to currentTime and pass elapsed offset
-                let offset = 0;
                 const context = this.context;
-                if (context && time < context.currentTime) {
-                    offset = context.currentTime - time;
-                    time   = context.currentTime;
-                }
+                const pitch   = event[2];
+                const gain    = event[3];
+                const id      = event.events.u8[Event.BYTES * event.index + 23];
+
+                // If time is before currentTime we offset start by the difference
+                const offset = time < context.currentTime ?
+                    context.currentTime - time :
+                    0 ;
+
+                if (offset) time = context.currentTime;
 
                 // Voice-stealing guard: stop any displaced voice still active at time
                 if (id) {
@@ -109,6 +109,11 @@ export default class DefaultInput extends Stream {
                     this.#stopTimes[id] = Infinity;
                     this.#tokens[id]    = voice[TOKEN] || 0;
                 }
+
+                if (voice) {
+                    Stream.push(this, event);
+                }
+
                 break;
             }
 
@@ -118,26 +123,30 @@ export default class DefaultInput extends Stream {
                 if (id) {
                     const voice = this.#voices[id];
                     if (voice) {
-                        // Ignore stale stops when pooled voice was stolen and restarted for another note
+                        // Ignore stale voice.stop when pooled voice was stolen and restarted for another note
                         if (this.#tokens[id] && voice[TOKEN] !== this.#tokens[id]) {
                             this.#voices[id]    = undefined;
                             this.#stopTimes[id] = 0;
                             this.#tokens[id]    = 0;
-                            break;
                         }
-                        const now = this.context ? this.context.currentTime : Infinity;
-                        // Only reschedule when this stop is earlier than any cued stop
-                        if (time < this.#stopTimes[id]) {
-                            voice.stop(time);
-                            this.#stopTimes[id] = time;
-                        }
-                        // Release handle once the effective stop is no longer in the future
-                        if (this.#stopTimes[id] <= now) {
-                            this.#voices[id]    = undefined;
-                            this.#stopTimes[id] = 0;
-                            this.#tokens[id]    = 0;
+                        else {
+                            const now = this.context ? this.context.currentTime : Infinity;
+                            // Only reschedule when this stop is earlier than any cued stop
+                            if (time < this.#stopTimes[id]) {
+                                voice.stop(time);
+                                this.#stopTimes[id] = time;
+                            }
+                            // Release handle once the effective stop is no longer in the future
+                            if (this.#stopTimes[id] <= now) {
+                                this.#voices[id]    = undefined;
+                                this.#stopTimes[id] = 0;
+                                this.#tokens[id]    = 0;
+                            }
                         }
                     }
+
+                    // Always forward id-addressed stop (even after voice steal) so monitors stay balanced
+                    Stream.push(this, event);
                     break;
                 }
 
@@ -148,6 +157,7 @@ export default class DefaultInput extends Stream {
                 }
 
                 object.stop(time, event[2], event[3]);
+                Stream.push(this, event);
                 break;
             }
 

@@ -2,7 +2,6 @@
 const DEBUG  = globalThis.DEBUG;
 const printGroup = DEBUG && console.groupCollapsed.bind(console, '%cPool %c%s', 'color: #b5002f; font-weight: 600;', 'color: #8e9e9d; font-weight: 300;');
 const log = DEBUG && console.log.bind(console, '%cPool %c%s', 'color: #b5002f; font-weight: 600;', 'color: #8e9e9d; font-weight: 300;');
-const assign = Object.assign;
 
 export default class Pool extends Array {
     #Constructor;
