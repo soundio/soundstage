@@ -22,10 +22,6 @@ import StatusSignal, { IDLE, CUED, PLAYING } from './status-signal.js';
 const DEBUG  = globalThis.DEBUG;
 const define = Object.defineProperties;
 
-// Monotonic activation token bumped on every .start() so callers can detect voice stealing
-export const TOKEN = Symbol('playable-token');
-let nextToken = 0;
-
 const properties = {
     /**
     .context
@@ -81,7 +77,6 @@ export default class Playable extends id {
             throw new Error('Attempt to start a ' + this.constructor.name + ' at ' + time.toFixed(3) + 's that is cued or playing');
         }
 
-        this[TOKEN]    = ++nextToken;
         this.startTime = time;
         this.stopTime  = undefined;
         // Invalidate status signal until startTime
@@ -143,7 +138,27 @@ export default class Playable extends id {
     static reset(object) {
         object.startTime = undefined;
         object.stopTime  = undefined;
+
+        // Tell owner of this playable the game's up
+        const onstopped = object.onstopped;
+        if (onstopped) {
+            object.onstopped = undefined;
+            onstopped(object);
+        }
+
         return object;
+    }
+
+    /**
+    Playable.isIdle(object)
+    Returns `true` when `object` has not been started (`.startTime` is
+    `undefined`), was cancelled before onset (`.stopTime <= .startTime`), or has
+    passed its `.stopTime`.
+    **/
+    static isIdle(object) {
+        return object.startTime === undefined
+            || object.stopTime <= object.startTime
+            || object.context.currentTime > object.stopTime;
     }
 
     /**

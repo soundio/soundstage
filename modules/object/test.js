@@ -58,7 +58,7 @@ function mockInstrument(context = { currentTime: 0 }) {
         pan:  0,
         start(time, pitch, gain, offset) {
             const voiceId = ++nextVoiceNum;
-            log.push(offset !== undefined ?
+            log.push(offset ?
                 ['start', voiceId, time, pitch, gain, offset] :
                 ['start', voiceId, time, pitch, gain]
             );

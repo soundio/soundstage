@@ -15,7 +15,6 @@ import DefaultInput from '../object/default-input.js';
 import FrameStream  from '../frame-stream.js';
 import StageObject  from '../stage-object.js';
 import AudioObject  from '../audio-object.js';
-import { TOKEN }    from '../playable.js';
 import {
     IO,
     IONAMES,
@@ -226,7 +225,7 @@ Deno.test('StageObject.output("monitor") lazily taps DefaultInput for id-address
     const events    = new Events();
     const seen      = [];
 
-    // Mock instrument returning a voice with a mutable TOKEN to simulate stealing
+    // Mock instrument returning a voice handle so stealing can trigger cancelVoice()
     let lastVoice = null;
     class TestInst extends AudioObject {
         constructor(t) {
@@ -234,7 +233,7 @@ Deno.test('StageObject.output("monitor") lazily taps DefaultInput for id-address
         }
 
         start() {
-            lastVoice = { [TOKEN]: 1, stop() {} };
+            lastVoice = { stop() {} };
             return lastVoice;
         }
 
@@ -255,11 +254,11 @@ Deno.test('StageObject.output("monitor") lazily taps DefaultInput for id-address
 
     mon.each((ev) => seen.push([ev.type, ev[0], ev.number]));
 
-    // 1) id-addressed start + stolen voice stop (TOKEN bumped before stop arrives)
+    // 1) id-addressed start + stolen voice stop (owner notified via voice.onstopped before stop arrives)
     const s1 = events.at(events.writeStart(0.5, 1, 60, 0.8, 0, 3));
     inst.input(0).push(s1);
     s1.release();
-    lastVoice[TOKEN] = 99;
+    lastVoice.onstopped(lastVoice);
     const e1 = events.at(events.writeStop(1.0, 1, 60, 0, 0, 3));
     inst.input(0).push(e1);
     e1.release();

@@ -177,6 +177,8 @@ export default class Monophonic extends Graph {
 
     destroy() {
         this.#playables.length = 0;
+        // Resets .startTime, .stopTime, calls .onstopped()
+        Playable.reset(this);
         return super.destroy();
     }
 
@@ -201,8 +203,7 @@ export default class Monophonic extends Graph {
     }
 
     static isIdle(node) {
-        return node.startTime !== undefined
-            && (node.stopTime <= node.startTime || node.context.currentTime > node.stopTime);
+        return Playable.isIdle(node);
     }
 }
 

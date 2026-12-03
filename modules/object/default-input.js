@@ -5,7 +5,6 @@ import { CURVES }       from 'sequence/modules/event/curves.js';
 import { NOTE_ADDRESS, unpackParam, unpackCurve } from 'sequence/modules/event/address.js';
 import { toParamName }  from 'sequence/modules/event/params.js';
 import { t60 }          from '../constants.js';
-import { TOKEN }        from '../playable.js';
 import Event            from '../events/event.js';
 import { isAudioParamLike, schedulers } from '../param.js';
 
@@ -28,33 +27,28 @@ Extends hot `Stream` so stopping an upstream `Sequencer` leaves the object
 input alive.
 **/
 
-
-function stopVoices(voices, stopTimes, tokens, time) {
-    // Stop every active or future-cued voice slot and clear its reference
-    for (let id = 1; id < 256; id++) {
-        const voice = voices[id];
-        if (voice) {
-            // Skip voices whose stop has passed or that were stolen and recycled for another note
-            if (stopTimes[id] > time && (!tokens[id] || voice[TOKEN] === tokens[id])) {
-                voice.stop(time);
-            }
-            voices[id]    = undefined;
-            stopTimes[id] = 0;
-            tokens[id]    = 0;
-        }
-    }
-}
-
-
 export default class DefaultInput extends Stream {
-    #voices    = new Array(256);
-    #stopTimes = new Float64Array(256);
-    #tokens    = new Float64Array(256);
+    #disown;
+    #voices = new Map();
+    //#stopTimes = new Float64Array(256);
+    //#tokens    = new Float64Array(256);
 
     constructor(context, object) {
         super();
-        this.context = context || null;
+        this.context = context;
         this.object  = object;
+
+        // Make a callback to set on voices that removes this as owner
+        const voices = this.#voices;
+        this.#disown = (voice) => {
+            // Check that voice really is the voice we have in map (it MUST be!!)
+            if (voices.get(voice.eventId) === voice) {
+                voices.delete(voice.eventId);
+            }
+            // Get rid of properties we have set
+            voice.eventId = undefined;
+            voice.TEMPSTOPTIME = undefined;
+        };
     }
 
     /**
@@ -83,93 +77,72 @@ export default class DefaultInput extends Stream {
                 const offset = time < context.currentTime ?
                     context.currentTime - time :
                     0 ;
-
                 if (offset) time = context.currentTime;
 
-                // Voice-stealing guard: stop any displaced voice still active at time
+                // Stop any active voice displaced by a duplicate note id before overwriting
+                // WE CAN REMOVE THIS WHEN WE GET UInt32 noteids
                 if (id) {
-                    const existing = this.#voices[id];
+                    const existing = this.#voices.get(id);
                     if (existing) {
-                        if (this.#stopTimes[id] > time && (!this.#tokens[id] || existing[TOKEN] === this.#tokens[id])) {
+                        if (existing.TEMPSTOPTIME === undefined || existing.TEMPSTOPTIME > time) {
                             existing.stop(time);
+                            existing.TEMPSTOPTIME = time;
                         }
-                        this.#voices[id]    = undefined;
-                        this.#stopTimes[id] = 0;
-                        this.#tokens[id]    = 0;
+                        this.#voices.delete(id);
                     }
                 }
 
-                // Start voice and track stoppable handle + activation token by note id
-                const voice = offset ?
-                    object.start(time, pitch, gain, offset) :
-                    object.start(time, pitch, gain) ;
-
-                if (id && voice && typeof voice.stop === 'function') {
-                    this.#voices[id]    = voice;
-                    this.#stopTimes[id] = Infinity;
-                    this.#tokens[id]    = voice[TOKEN] || 0;
+                // Start voice
+                const voice = object.start(time, pitch, gain, offset);
+                // If no voice is returned we can go no further
+                if (!voice) break;
+                // Track notes with an id
+                if (id) {
+                    // Provide a callback when the voice is stopped
+                    voice.onstopped = this.#disown;
+                    // Keep event id for O(1) voice cancellation instant map.delete()
+                    voice.eventId = id;
+                    // Add the voice to voices map
+                    this.#voices.set(id, voice);
                 }
 
-                if (voice) {
-                    Stream.push(this, event);
-                }
-
+                // Send to event on to .output('monitor') and any other subscriber
+                Stream.push(this, event);
                 break;
             }
 
             case TYPES.stop: {
                 // Read internal note id directly from backing Events buffer
                 const id = event.events.u8[Event.BYTES * event.index + 23];
-                if (id) {
-                    const voice = this.#voices[id];
-                    if (voice) {
-                        // Ignore stale voice.stop when pooled voice was stolen and restarted for another note
-                        if (this.#tokens[id] && voice[TOKEN] !== this.#tokens[id]) {
-                            this.#voices[id]    = undefined;
-                            this.#stopTimes[id] = 0;
-                            this.#tokens[id]    = 0;
-                        }
-                        else {
-                            const now = this.context ? this.context.currentTime : Infinity;
-                            // Only reschedule when this stop is earlier than any cued stop
-                            if (time < this.#stopTimes[id]) {
-                                voice.stop(time);
-                                this.#stopTimes[id] = time;
-                            }
-                            // Release handle once the effective stop is no longer in the future
-                            if (this.#stopTimes[id] <= now) {
-                                this.#voices[id]    = undefined;
-                                this.#stopTimes[id] = 0;
-                                this.#tokens[id]    = 0;
-                            }
-                        }
-                    }
+                if (!id) {
+                    const object = this.object;
+                    // id === 0: unaddressed (pitch-matched) stop, e.g. raw MIDI noteoff
+                    if (typeof object.stop !== 'function') break;
+                    // Call stop on object
+                    object.stop(time, event[2], event[3]);
+                    // Send to output('monitor') and any other subscriber
+                    Stream.push(this, event);
+                    break;
+                }
 
+                const voice = this.#voices.get(id);
+                if (!voice) {
                     // Always forward id-addressed stop (even after voice steal) so monitors stay balanced
                     Stream.push(this, event);
                     break;
                 }
 
-                // id === 0: unaddressed (pitch-matched) stop, e.g. raw MIDI noteoff
-                if (typeof object.stop !== 'function') {
-                    console.warn(`Object has no .stop() - event ${ event } dropped`);
-                    break;
+                // If time is earlier than any cued stop, recue stop
+                if (voice.TEMPSTOPTIME === undefined || time < voice.TEMPSTOPTIME) {
+                    // The voice is stopped now but will be removed from the
+                    // #voices map when the voice calls .onstopped()
+                    voice.stop(time);
+                    voice.TEMPSTOPTIME = time;
                 }
 
-                object.stop(time, event[2], event[3]);
                 Stream.push(this, event);
                 break;
             }
-
-            // chord — disabled until StageObjects implement .chord()
-            /*
-            case TYPES.chord: {
-                if (typeof object.chord === 'function') {
-                    object.chord(time, event[2], event[3], event[4]);
-                }
-                break;
-            }
-            */
 
             case TYPES.control: {
                 const addr = event[2];
@@ -212,13 +185,26 @@ export default class DefaultInput extends Stream {
         }
     }
 
+    //
+    stopAllVoices(time) {
+        for (const [_id, voice] of this.#voices) {
+            // Skip voices who's scheduled stop has passed
+            if (time >= voice.TEMPSTOPTIME) continue;
+            // Stop the voice at time
+            voice.stop(time);
+            voice.TEMPSTOPTIME = time;
+        }
+    }
+
     /**
     .stop(time)
     Stops all active voices at `time` (defaulting to `context.currentTime`) and
     permanently stops this input stream.
     **/
-    stop(time = this.context ? this.context.currentTime : 0) {
-        stopVoices(this.#voices, this.#stopTimes, this.#tokens, time);
+    stop(time = this.context.currentTime) {
+        this.stopAllVoices(time);
+        // Empty the map, free up allocations
+        this.#voices.clear();
         return super.stop();
     }
 }

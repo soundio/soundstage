@@ -76,7 +76,7 @@ export default class Polyphonic extends AudioObject {
     #voice;
     #monophonics;
     #connected = new WeakSet();
-    #reaper;
+    #frames;
     #ready = Promise.resolve();
 
     constructor(transport, data = {}) {
@@ -114,9 +114,10 @@ export default class Polyphonic extends AudioObject {
             this.#connectVoice(monophonic);
         });
 
-        // Disconnect finished voices on each transport frame so idle voices cost zero audio CPU
+        // Disconnect finished voices on each transport frame so idle voices
+        // cost zero audio CPU
         if (transport && transport.frames) {
-            this.#reaper = transport.frames.each(() => this.#reapIdle());
+            this.#frames = transport.frames.each(() => this.#frame());
         }
 
         // Start instrument-level control constants (only 2 for the whole instrument)
@@ -202,13 +203,20 @@ export default class Polyphonic extends AudioObject {
         this.#connected.delete(voice);
     }
 
-    // Reap idle voices: destroy retired EOL or over-cap ones and disconnect idle pooled ones
-    #reapIdle() {
+    #frame() {
+        // Destroy retired EOL or over-cap ones and disconnect idle pooled ones
         const pool = this.#monophonics;
         let n = pool.length;
         while (n--) {
             const voice = pool[n];
             if (!Monophonic.isIdle(voice)) continue;
+
+            // Tell voice owner it stopped in the last frame
+            // This is guarded because it runs on every frame and will get called on all idle voices
+            // Update this when you get linked list idle queueing working
+            if (voice.startTime !== undefined) {
+                Monophonic.reset(voice);
+            }
 
             choked.delete(voice);
             this.#disconnectVoice(voice);
@@ -418,7 +426,7 @@ export default class Polyphonic extends AudioObject {
         super.destroy();
         const set = instances.get(this.transport.context);
         if (set) set.delete(this);
-        if (this.#reaper) this.#reaper.stop();
+        if (this.#frames) this.#frames.stop();
         this.#pitch.stop();
         this.#pitch.disconnect();
         this.#detune.disconnect();
