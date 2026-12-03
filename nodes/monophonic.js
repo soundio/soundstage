@@ -104,6 +104,7 @@ export default class Monophonic extends Graph {
     start(time, note = 60, gain = 1, offset = 0) {
         // Update .startTime and invalidate .status
         Playable.prototype.start.call(this, time);
+        this.releaseTime = undefined;
 
         // Delegate start to every Playable child node in the voice graph
         const playables = this.#playables;
@@ -123,15 +124,17 @@ export default class Monophonic extends Graph {
     **/
     stop(time = this.context.currentTime) {
         // Ignore late stop when voice was already choked or stopped at an earlier time
-        if (this.stopTime !== undefined && time >= this.stopTime) return this;
+        if (this.releaseTime !== undefined && time >= this.releaseTime) return this;
 
         // Forward unclamped time so cued children can cancel when time <= startTime
         const playables = this.#playables;
 
         // Let stopTime wait for the release tail of notes
-        let stopTime = time > this.startTime ?
+        this.releaseTime = time > this.startTime ?
             time :
             this.startTime ;
+
+        let stopTime = this.releaseTime;
 
         for (let i = 0; i < playables.length; i++) {
             const node = playables[i];
@@ -171,12 +174,16 @@ export default class Monophonic extends Graph {
 
         // Record choked stopTime (clamped to startTime when cancelled before onset)
         const stopTime = at > this.startTime ? at : this.startTime;
+        if (this.releaseTime === undefined || stopTime < this.releaseTime) {
+            this.releaseTime = stopTime;
+        }
         Playable.prototype.stop.call(this, stopTime);
         return this;
     }
 
     destroy() {
         this.#playables.length = 0;
+        this.releaseTime = undefined;
         // Resets .startTime, .stopTime, calls .onstopped()
         Playable.reset(this);
         return super.destroy();
@@ -189,6 +196,7 @@ export default class Monophonic extends Graph {
     **/
     static reset(node) {
         Playable.reset(node);
+        node.releaseTime = undefined;
 
         // Reset each Playable child node via its own static reset() when available
         const playables = node.#playables;

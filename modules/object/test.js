@@ -63,7 +63,11 @@ function mockInstrument(context = { currentTime: 0 }) {
                 ['start', voiceId, time, pitch, gain]
             );
             return {
+                releaseTime: undefined,
                 stop(stopTime) {
+                    // Match Monophonic voice contract: ignore stops at or after current releaseTime
+                    if (this.releaseTime !== undefined && stopTime >= this.releaseTime) return;
+                    this.releaseTime = stopTime;
                     log.push(['voice.stop', voiceId, stopTime]);
                 }
             };

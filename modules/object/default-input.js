@@ -30,8 +30,6 @@ input alive.
 export default class DefaultInput extends Stream {
     #disown;
     #voices = new Map();
-    //#stopTimes = new Float64Array(256);
-    //#tokens    = new Float64Array(256);
 
     constructor(context, object) {
         super();
@@ -47,14 +45,12 @@ export default class DefaultInput extends Stream {
             }
             // Get rid of properties we have set
             voice.eventId = undefined;
-            voice.TEMPSTOPTIME = undefined;
         };
     }
 
     /**
     .push(event)
-    Dispatches a pooled `Event` view (in AudioContext seconds) onto
-    `this.object`.
+    Dispatches a pooled `Event` view in AudioContext time onto `this.object`.
     **/
     push(event) {
         const object = this.object;
@@ -84,9 +80,8 @@ export default class DefaultInput extends Stream {
                 if (id) {
                     const existing = this.#voices.get(id);
                     if (existing) {
-                        if (existing.TEMPSTOPTIME === undefined || existing.TEMPSTOPTIME > time) {
+                        if (existing.releaseTime === undefined || existing.releaseTime > time) {
                             existing.stop(time);
-                            existing.TEMPSTOPTIME = time;
                         }
                         this.#voices.delete(id);
                     }
@@ -133,12 +128,11 @@ export default class DefaultInput extends Stream {
                 }
 
                 // If time is earlier than any cued stop, recue stop
-                if (voice.TEMPSTOPTIME === undefined || time < voice.TEMPSTOPTIME) {
+                //if (voice.releaseTime === undefined || time < voice.releaseTime) {
                     // The voice is stopped now but will be removed from the
                     // #voices map when the voice calls .onstopped()
                     voice.stop(time);
-                    voice.TEMPSTOPTIME = time;
-                }
+                //}
 
                 Stream.push(this, event);
                 break;
@@ -189,10 +183,9 @@ export default class DefaultInput extends Stream {
     stopAllVoices(time) {
         for (const [_id, voice] of this.#voices) {
             // Skip voices who's scheduled stop has passed
-            if (time >= voice.TEMPSTOPTIME) continue;
+            if (time >= voice.releaseTime) continue;
             // Stop the voice at time
             voice.stop(time);
-            voice.TEMPSTOPTIME = time;
         }
     }
 

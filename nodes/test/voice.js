@@ -1103,3 +1103,44 @@ Deno.test('Polyphonic exposes output gain as .gain without shadowing StageObject
 
     poly.destroy();
 });
+
+Deno.test('Monophonic.releaseTime guards late stops, clamps on choke(), and clears on reset()', () => {
+    const context = createMockContext(0);
+    const voice   = new Monophonic(context, {
+        nodes:       { osc: { type: 'tone', data: { attack: 0, release: 0.3 } } },
+        connections: [['osc', 'output']]
+    });
+
+    // Start at 1.0s, stop at 1.5s -> releaseTime is 1.5s while stopTime includes 0.3s release tail
+    voice.start(1.0, 60, 0.8);
+    is(voice.releaseTime, undefined);
+    voice.stop(1.5);
+    is(voice.releaseTime, 1.5);
+    const tailEnd = voice.stopTime;
+    is(tailEnd > 1.5, true);
+
+    // Late stop during the release tail (1.6s > releaseTime 1.5s, < stopTime) is ignored
+    voice.stop(1.6);
+    is(voice.releaseTime, 1.5);
+    is(voice.stopTime, tailEnd);
+
+    // Earlier stop (1.3s < releaseTime 1.5s) reschedules releaseTime and shortens stopTime
+    voice.stop(1.3);
+    is(voice.releaseTime, 1.3);
+    is(voice.stopTime < tailEnd, true);
+
+    // Reset clears releaseTime so a reused voice accepts stops at later times
+    Monophonic.reset(voice);
+    is(voice.releaseTime, undefined);
+
+    // Cross-choke sets releaseTime so a subsequent late stop cannot re-extend a choked voice
+    voice.start(2.0, 64, 0.8);
+    voice.choke(2.2);
+    is(voice.releaseTime, 2.2);
+    is(voice.stopTime, 2.2);
+    voice.stop(2.5);
+    is(voice.releaseTime, 2.2);
+    is(voice.stopTime, 2.2);
+
+    voice.destroy();
+});

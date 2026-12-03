@@ -154,6 +154,7 @@ export default class Playable extends id {
     Returns `true` when `object` has not been started (`.startTime` is
     `undefined`), was cancelled before onset (`.stopTime <= .startTime`), or has
     passed its `.stopTime`.
+    TODO: This duplicates logic in StatusSignal. Make Status Signal run this!
     **/
     static isIdle(object) {
         return object.startTime === undefined
