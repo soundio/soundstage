@@ -41,21 +41,15 @@ function localId(stage, object) {
 }
 
 function getPipesFromObject(stage, pipes, inputObject) {
-    const inputs = StageObject.getInputs(inputObject);
-    if (!inputs) return pipes;
-
     const inId = localId(stage, inputObject);
 
-    // Inspect each declared input stream in the Map
-    for (const [inputId, input] of inputs) {
-        // Walk upstream outputs stored on fn/stream negative integer keys (-1, -2, ...)
-        let i = 0, output;
-        while (output = input[--i]) {
-            // Skip internal streams (e.g. transport.frames) or objects from an outer stage
-            const outId = output.object && localId(stage, output.object);
-            if (outId === undefined) continue;
-            pipes.push(outId, output.io, inId, inputId);
-        }
+    // Walk upstream outputs piped directly into inputObject (fn/stream negative keys -1, -2, ...)
+    let i = 0, output;
+    while (output = inputObject[--i]) {
+        // Skip internal streams (e.g. transport.frames) or objects from an outer stage
+        const outId = output.object && localId(stage, output.object);
+        if (outId === undefined) continue;
+        pipes.push(outId, output.io, inId, 0);
     }
 
     return pipes;
@@ -96,7 +90,7 @@ events by id, and a built-in audio output bus addressed as virtual object
 `id: 0` (connected to `context.destination` by default).
 
 Virtual object `0` conventions:
-- Event target `0` routes to `stage.input(0)` (e.g. automating `stage.gain`).
+- Event target `0` routes to `stage` itself (e.g. automating `stage.gain`).
 - Audio connection `[childId, outIdx, 0, inIdx]` routes child audio into the
   stage's master output bus (`#output`).
 - Audio connection `[0, outIdx, childId, inIdx]` routes stage audio input
@@ -145,16 +139,15 @@ export default class Soundstage extends SequenceObject {
 
         define(this, {
             name:    { value: name, enumerable: true, writable: true },
-            context: { value: context },
             // An odd one - to support data observer proxies returning proxies
             // on 'get', a property must be writable or configurable. TODO: Really
             // this is a problem that should be addressed in fn/data.js
             objects: { value: [], enumerable: true, writable: true }
         });
 
-        // Pipe root sequencer output(0) into Distributor for target-id routing
+        // Pipe root sequencer output [0] into Distributor for target-id routing
         this.#distributor = new Distributor(this.objects, this);
-        this.output(0).pipe(this.#distributor);
+        this[0].pipe(this.#distributor);
 
         // Create initial stage objects
         for (let i = 0; i < objects.length; i++) {
@@ -262,8 +255,11 @@ export default class Soundstage extends SequenceObject {
             throw new Error('Soundstage.createPipe() output object #' + outputId + ' not found');
         }
 
-        const output = outputObject.output(outputIo);
-        if (!output) {
+        // Resolve output stream: 'default' aliases [0], otherwise direct property lookup ([0], [1], .monitor, ...)
+        const output = outputIo === 'default' ?
+            outputObject[0] :
+            outputObject[outputIo] ;
+        if (!output || typeof output.pipe !== 'function') {
             throw new Error('Soundstage.createPipe() output object #' + localId(this, outputObject) + ' has no output ' + outputIo);
         }
 
@@ -272,12 +268,15 @@ export default class Soundstage extends SequenceObject {
             throw new Error('Soundstage.createPipe() input object #' + inputId + ' not found');
         }
 
-        const input = inputObject.input(inputIo);
+        // Default target (0 / 'default') pipes directly into inputObject; named targets resolve a property
+        const input = inputIo === 0 || inputIo === 'default' ?
+            inputObject :
+            inputObject[inputIo] ;
         if (!input) {
             throw new Error('Soundstage.createPipe() input object #' + localId(this, inputObject) + ' has no input ' + inputIo);
         }
 
-        log('Pipe', localId(this, outputObject) + '.output(' + outputIo + ') to ' + localId(this, inputObject) + '.input(' + inputIo + ')');
+        log('Pipe', localId(this, outputObject) + '[' + outputIo + '] to #' + localId(this, inputObject) + (input === inputObject ? '' : '.' + inputIo));
         output.pipe(input);
         return this;
     }

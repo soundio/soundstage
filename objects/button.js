@@ -80,11 +80,10 @@ const behaviours = {
 
 export default class Button extends StageObject {
     constructor(transport, data) {
-        const inputs  = { size: 0 };
         const outputs = { size: 1 };
 
         // Initialise StageObject with default button settings merged with data
-        super(transport, assign({}, defaults, data), inputs, outputs);
+        super(transport, assign({}, defaults, data), outputs);
 
         // Make .state non enumerable
         define(this, { state: { value: 0, writable: true }});

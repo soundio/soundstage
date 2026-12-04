@@ -48,6 +48,8 @@ export default function enumerableToJSON(object) {
     for (name in object) {
         // Reject blacklisted names
         if (blacklist[name]) continue;
+        // Reject names beginning with -
+        if (name[0] === '-') continue;
 
         value = object[name];
         type = typeof value;

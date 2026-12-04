@@ -15,7 +15,7 @@ import { timeAtBeatOfAutomation, beatAtTimeOfAutomation } from '../automation.js
 import { polyfillCancelAndHold } from '../param/cancel-and-hold.js';
 import config         from '../config.js';
 import { timeAtDomTime, domTimeAtTime } from '../context.js';
-import DefaultInput   from '../object/default-input.js';
+import StageObject    from '../stage-object.js';
 import Events         from '../events.js';
 import NoteIdentifier from '../events/note-identifier.js';
 import Event        from '../events/event.js';
@@ -1079,22 +1079,27 @@ Deno.test('Sequencer immediate .stop() / .start() / .seek() inside lookahead flu
 
     // 2. Immediately followed by .start(2.0, 0) at same backdated outputTime = 1.000s:
     //    backfills [2.0, 2.65) immediately; beat 0 starts at 1.000s (< currentTime 1.020s)
-    //    so DefaultInput clamps to 1.020s with offset = 0.020s!
+    //    so StageObject.push() clamps to 1.020s with offset = 0.020s!
     const started = [];
     const params  = [];
-    const synth   = {
-        frequency: {
-            setValueAtTime(v, t)               { params.push(['set', v, t]); },
-            exponentialRampToValueAtTime(v, t) { params.push(['exponential', v, t]); },
-            cancelAndHoldAtTime(t)             { params.push(['hold', 0, t]); }
-        },
+    class TestSynth extends StageObject {
+        constructor(t) {
+            super(t, undefined, 0);
+            this.frequency = {
+                setValueAtTime(v, t)               { params.push(['set', v, t]); },
+                exponentialRampToValueAtTime(v, t) { params.push(['exponential', v, t]); },
+                cancelAndHoldAtTime(t)             { params.push(['hold', 0, t]); }
+            };
+        }
+
         start(time, pitch, gain, offset) {
             started.push([time, pitch, offset || 0]);
-            return { stop() {} };
         }
-    };
-    const input = new DefaultInput(ctx, synth);
-    sequencer.pipe(input);
+
+        stop() {}
+    }
+    const synth = new TestSynth(liveTransport);
+    sequencer.pipe(synth);
 
     out.length = 0;
     sequencer.start(2.0, 0);

@@ -21,25 +21,17 @@ const transport = {
 
 function mockTarget(id) {
     const received = [];
-    const input = new Consumer();
-    input.push = (ev) => {
+    const target   = new Consumer();
+    target.id       = id;
+    target.received = received;
+    target.push = (ev) => {
         const noteId = ev.events.u8[Event.BYTES * ev.index + 23];
         received.push([ev.constructor.name, ev[0], ev.target, ev[2], noteId]);
     };
-
-    let inputCalls = 0;
-    return {
-        id,
-        received,
-        get inputCalls() { return inputCalls; },
-        input(n = 0) {
-            if (n === 0) inputCalls++;
-            return n === 0 ? input : null;
-        },
-        destroy() {
-            input.stop();
-        }
+    target.destroy = () => {
+        target.stop();
     };
+    return target;
 }
 
 function send(distributor, events, idx) {
@@ -93,11 +85,6 @@ Deno.test('Distributor routes Sequencer events by u16 target to stage (0) and ob
         ['StartEvent', 0.5, 2, 67, 1],
         ['StopEvent',  1.0, 2, 67, 1]
     ]);
-
-    // Lazy cache: .input(0) was resolved once per target, not once per event
-    is(stage.inputCalls, 1);
-    is(synth1.inputCalls, 1);
-    is(synth2.inputCalls, 1);
 });
 
 Deno.test('Distributor self-invalidates destroyed targets and resolves recycled IDs', () => {
@@ -166,10 +153,10 @@ Deno.test('Distributor extends hot Consumer and survives upstream Sequencer.stop
     ]);
 });
 
-Deno.test('Distributor guards against self-recursion when stage.input(0) === distributor', () => {
-    const events = new Events();
-    const stage  = { input() { return distributor; } };
-    const distributor = new Distributor([], stage);
+Deno.test('Distributor guards against self-recursion when defaultObject === distributor', () => {
+    const events      = new Events();
+    const distributor = new Distributor([]);
+    distributor.object = distributor;
 
     // Must not stack overflow when target === 0
     send(distributor, events, events.writeStart(0, 0, 60, 0.5, 0, 1));

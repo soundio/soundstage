@@ -9,7 +9,6 @@ import {
 import Stream         from 'fn/stream/stream.js';
 import Sequence       from 'sequence/modules/sequence.js';
 import { TYPES }      from 'sequence/modules/event/types.js';
-import { IO }         from '../io.js';
 import StageObject    from '../stage-object.js';
 import AudioObject    from '../audio-object.js';
 import SequenceObject from '../sequence-object.js';
@@ -118,9 +117,10 @@ function mockAudioNode(label) {
 class TestStageSynth extends AudioObject {
     #node;
     #log;
+    #voices = new Map();
 
     constructor(transport, data = {}) {
-        super(transport, data, ['default', 'clock'], ['monitor']);
+        super(transport, data, 0);
         this.#node = mockAudioNode('synth');
         this.#log  = [];
     }
@@ -131,13 +131,18 @@ class TestStageSynth extends AudioObject {
         return name === 'output' ? this.#node : undefined;
     }
 
-    start(time, pitch, gain) {
+    start(time, pitch, gain, offset, id) {
         this.#log.push(['start', time, pitch, gain]);
-        return {
-            stop: (stopTime) => {
-                this.#log.push(['stop', stopTime, pitch]);
-            }
-        };
+        this.#voices.set(id, { pitch, releaseTime: undefined });
+    }
+
+    stop(stopTime, pitch, gain, id) {
+        const voice = id ? this.#voices.get(id) : null;
+        if (id && !voice) return;
+        // Ignore late stop after an earlier scheduled stop (allow earlier cut)
+        if (voice && voice.releaseTime !== undefined && stopTime >= voice.releaseTime) return;
+        if (voice) voice.releaseTime = stopTime;
+        this.#log.push(['stop', stopTime, voice ? voice.pitch : pitch]);
     }
 }
 
@@ -145,7 +150,7 @@ class TestStageEffect extends AudioObject {
     #node;
 
     constructor(transport, data = {}) {
-        super(transport, data, ['default'], ['default']);
+        super(transport, data, 1);
         this.#node = mockAudioNode('effect');
     }
 
@@ -169,7 +174,7 @@ Deno.test('Soundstage.from() constructs objects, pipes, connections, routes even
         ],
         pipes: [
             1, 'monitor', 2, 'default',
-            1, 'monitor', 0, 'default'
+            2, 0,         0, 'default'
         ],
         connections: [
             0, 0, 2, 0,
@@ -243,7 +248,7 @@ Deno.test('Soundstage.from() constructs objects, pipes, connections, routes even
     is(json.name, 'Demo Stage');
     is('id' in json, false);
     is(json.gain, 0.5);
-    equals(json.pipes, [1, IO.monitor, 0, 0, 1, IO.monitor, 2, 0]);
+    equals(json.pipes, [2, 0, 0, 0, 1, 'monitor', 2, 0]);
     equals(json.connections, [0, 0, 2, 0, 1, 0, 2, 0, 2, 0, 0, 0]);
     is(json.objects.length, 2);
     is(json.objects[0].id, 1);
@@ -254,7 +259,7 @@ Deno.test('Soundstage.from() constructs objects, pipes, connections, routes even
     // Assigning an external id (as an outer stage would) must not break local 0 addressing in toJSON()
     Object.defineProperty(stage, 'id', { value: 7, enumerable: true });
     is(stage.getObject(0), stage);
-    equals(stage.toJSON().pipes, [1, IO.monitor, 0, 0, 1, IO.monitor, 2, 0]);
+    equals(stage.toJSON().pipes, [2, 0, 0, 0, 1, 'monitor', 2, 0]);
     equals(stage.toJSON().connections, [0, 0, 2, 0, 1, 0, 2, 0, 2, 0, 0, 0]);
 
     // Explicit creation guards
@@ -266,7 +271,7 @@ Deno.test('Soundstage.from() constructs objects, pipes, connections, routes even
     // Destroy tears down sequencer, distributor, transport, buses, and child objects
     stage.destroy();
     is(transport.status, 'idle');
-    is(synth.input(0), null);
+    is(synth.status, 'done');
 });
 
 Deno.test('new Soundstage(contextOrTransport, data) accepts data object directly as second parameter', () => {

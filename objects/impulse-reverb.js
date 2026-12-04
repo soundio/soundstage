@@ -314,7 +314,7 @@ export default class ImpulseReverb extends AudioObject {
     #irBuffer;
 
     constructor(transport, data = {}) {
-        super(transport, undefined, 1, 1);
+        super(transport, undefined, 1);
 
         const { context } = transport;
         const input     = this.#input     = new GainNode(context);

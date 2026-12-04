@@ -103,8 +103,8 @@
     const logger1   = new Logger();
     const logger2   = new Logger();
 
-    sequencer.output(1).pipe(logger1.input(0));
-    sequencer.output(2).pipe(logger2.input(0));
+    sequencer.output(1).pipe(logger1);
+    sequencer.output(2).pipe(logger2);
 
     // Starting the sequencer will automatically start the transport
     sequencer.start(0);

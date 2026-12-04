@@ -183,8 +183,10 @@ export default class Monophonic extends Graph {
 
     destroy() {
         this.#playables.length = 0;
+        this.id          = 0;
+        this.name        = undefined;
         this.releaseTime = undefined;
-        // Resets .startTime, .stopTime, calls .onstopped()
+        // Resets .startTime and .stopTime
         Playable.reset(this);
         return super.destroy();
     }
@@ -196,6 +198,8 @@ export default class Monophonic extends Graph {
     **/
     static reset(node) {
         Playable.reset(node);
+        node.id          = 0;
+        node.name        = undefined;
         node.releaseTime = undefined;
 
         // Reset each Playable child node via its own static reset() when available

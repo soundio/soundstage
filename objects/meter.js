@@ -9,7 +9,7 @@ import MeterNode   from '../nodes/meter.js';
 export default class Meter extends NodeObject {
     constructor(transport, data = {}) {
         const node = new MeterNode(transport.context, data);
-        super(transport, data, node, 0, 0);
+        super(transport, data, node, 0);
     }
 
     getChannelLevels(n) {

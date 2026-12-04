@@ -30,7 +30,7 @@ export default class EQ extends AudioObject {
     #high;
 
     constructor(transport, data = {}) {
-        super(transport, undefined, 1, 0);
+        super(transport, undefined, 0);
 
         const { context } = transport;
         const low   = this.#low   = new BiquadFilterNode(context, { type: 'highpass',  frequency: 80,   Q: 0.78 });

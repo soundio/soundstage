@@ -41,7 +41,7 @@ export default class ParallelEQ extends AudioObject {
     #nodes;
 
     constructor(transport, data = {}) {
-        super(transport, undefined, 1, 0);
+        super(transport, undefined, 0);
 
         const { context } = transport;
         const input       = this.#input  = new GainNode(context, { gain: 1 });

@@ -80,7 +80,7 @@ export default class Harmoniser extends StageObject {
         const outputs = { size: 8 };
 
         // extends StageObject
-        super(transport, undefined, inputs, outputs);
+        super(transport, undefined, outputs);
         //this.data = data;
     }
 }

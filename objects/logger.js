@@ -13,13 +13,14 @@ A dummy object that logs method calls and event inputs.
 
 export default class Logger extends StageObject {
     constructor(transport, data) {
-        super(transport, undefined, {
-            size: 1,
-            0: Stream.each((event) => log('Logger', `#${ this.id } input`, event.toString()))
-        }, 0);
+        super(transport, undefined, 0);
 
         // Mix in playable
         new Playable(transport.context, this);
+    }
+
+    push(event) {
+        log('Logger', `#${ this.id } input`, event.toString());
     }
 
     record(time) {

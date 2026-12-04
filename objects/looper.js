@@ -142,7 +142,7 @@ export default class Looper extends AudioObject {
     #output;
 
     constructor(transport, data) {
-        super(transport, undefined, 1, 0);
+        super(transport, undefined, 0);
         // Mix in playable
         new Playable(transport.context, this);
 

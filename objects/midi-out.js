@@ -37,10 +37,9 @@ export default class MIDIOut extends StageObject {
 
     constructor(transport, data = {}) {
         const ports   = {};
-        const inputs  = { size: 16, names };
         const outputs = { size: 0 };
 
-        super(transport, data, inputs, outputs);
+        super(transport, data, outputs);
         define(this, { ports: { value: ports }});
 
         const MIDIPorts = new MIDIOutputs();

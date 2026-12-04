@@ -1,5 +1,5 @@
 /**
-NodeObject(transport, data, node, inputs = 1, outputs = 0)
+NodeObject(transport, data, node, outputs = 0)
 A wrapper for a single AudioNode that implements the AudioObject interface.
 **/
 
@@ -10,9 +10,9 @@ import { isAudioParam } from './param.js';
 const define = Object.defineProperties;
 
 export default class NodeObject extends AudioObject {
-    constructor(transport, data, node, inputs = 1, outputs = 0) {
+    constructor(transport, data, node, outputs = 0) {
         // Initialise AudioObject without assigning data yet (applied via node)
-        super(transport, undefined, inputs, outputs);
+        super(transport, undefined, outputs);
 
         // Define .node from type string or existing AudioNode
         define(this, {

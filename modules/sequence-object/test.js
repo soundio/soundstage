@@ -87,10 +87,10 @@ Deno.test('SequenceObject is both instanceof Sequence and instanceof StageObject
     is(seqObj instanceof SequenceObject, true);
     is(seqObj instanceof StageObject, true);
     is(seqObj.type, 'sequence-object');
-    equals(seqObj.inputs,  ['default']);
-    equals(seqObj.outputs, ['default']);
-    is(StageObject.getInputs(seqObj).size, 1);
-    is(StageObject.getOutputs(seqObj).size, 1);
+    is(seqObj[0] instanceof Stream, true);
+    is(seqObj[0].object, seqObj);
+    is(seqObj[0].io, 0);
+    is('0' in seqObj.toJSON(), false);
 
     // Sequence API works directly on SequenceObject
     seqObj.createEvent(2, 'note', 'G4', 0.5, 0.5);
@@ -115,14 +115,20 @@ Deno.test('SequenceObject auto-starts idle transport, saves stop beat, and resum
     const log       = [];
 
     class Synth extends StageObject {
-        constructor(t) { super(t, undefined, 1, 0); }
-        start(time, pitch, gain, offset) {
+        #voices = new Map();
+
+        constructor(t) { super(t, undefined, 0); }
+
+        start(time, pitch, gain, offset, id) {
             log.push(offset ? ['start', time, pitch, gain, offset] : ['start', time, pitch, gain]);
-            return {
-                stop(stopTime) {
-                    log.push(['stop', stopTime, pitch]);
-                }
-            };
+            this.#voices.set(id, pitch);
+        }
+
+        stop(stopTime, pitch, gain, id) {
+            const p = id ? this.#voices.get(id) : pitch;
+            if (p === undefined) return;
+            log.push(['stop', stopTime, p]);
+            if (id) this.#voices.delete(id);
         }
     }
 
@@ -144,7 +150,7 @@ Deno.test('SequenceObject auto-starts idle transport, saves stop beat, and resum
     });
 
     const distributor = new Distributor([synth]);
-    seqObj.output(0).pipe(distributor);
+    seqObj[0].pipe(distributor);
 
     // Starts idle, then start() auto-starts transport and emits first frame [0, 0.5s) -> beats [0, 1)
     is(seqObj.status, 'idle');
@@ -185,7 +191,7 @@ Deno.test('SequenceObject auto-starts idle transport, saves stop beat, and resum
 
     // Destroy detaches from transport.frames and stops active voices
     seqObj.destroy();
-    is(seqObj.output(0), null);
+    is(seqObj[0].status, 'done');
 });
 
 Deno.test('SequenceObject joins an already-running transport at beat 16 and isolates buffers across siblings', () => {
@@ -202,8 +208,8 @@ Deno.test('SequenceObject joins an already-running transport at beat 16 and isol
 
     const seenA = [];
     const seenB = [];
-    a.output(0).each((ev) => seenA.push([ev.type, ev[0], ev[2]]));
-    b.output(0).each((ev) => seenB.push([ev.type, ev[0], ev[2]]));
+    a[0].each((ev) => seenA.push([ev.type, ev[0], ev[2]]));
+    b[0].each((ev) => seenB.push([ev.type, ev[0], ev[2]]));
 
     // Trigger both at t=8.0s (transport beat 16): both start from their own beat 0 at t=8.0s!
     a.start(8.0);

@@ -130,135 +130,103 @@ export function getPerformanceLatency(context) {
 }
 
 
+// Per-context constant dejitter state: { delay, reported, underruns }
+const dejitterStates = new WeakMap();
 
+// Maximum hardware stamp age (ms) considered fresh for pipeline-lead calibration
+const MAX_STAMP_AGE_MS = 100;
+// Floor for sanity ceiling (s) so a stall or suspend cannot latch an absurd delay
+const MIN_MAX_DELAY    = 0.15;
+// Sustained underrun count before nudging the constant delay upward
+const UNDERRUN_LIMIT   = 3;
 
-
-
-
-
-
-/*
-function stampTimeAtDomTime(stamp, domTime) {
-    return stamp.contextTime + (domTime - stamp.performanceTime) / 1000;
+// Round a positive duration upward to an integer number of render quantums
+function ceilQuantum(seconds, quantum) {
+    return seconds <= 0 ? 0 : Math.ceil((seconds / quantum) - 1e-9) * quantum ;
 }
 
-export function timeAtDomTime(context, domTime) {
-    var stamp = context.getOutputTimestamp();
-    return stampTimeAtDomTime(stamp, domTime);
+// Create initial dejitter state from reported Web Audio latencies plus headroom
+function createDejitterState(reported, quantum, headroom) {
+    return {
+        reported,
+        delay:     ceilQuantum(reported + headroom, quantum),
+        underruns: 0
+    };
 }
 
-export function domTimeAtTime(context, time) {
-    var stamp = context.getOutputTimestamp();
-    return stamp.performanceTime + (time - stamp.contextTime) * 1000;
-}
+/**
+contextTimeAtTime(context, time = timeAtDomTime(context, performance.now()))
+Maps an audio output `time` (such as from `timeAtDomTime(context, e.timeStamp)`)
+to a Web Audio schedule `contextTime` ahead of `context.currentTime` by adding a
+constant per-context dejitter delay. Preserves exact sub-quantum inter-event
+timing rather than clamping live events onto render-quantum boundaries.
+**/
 
-function _getOutputLatency(stamps, context) {
-    // In order to play back live controls without jitter we must add
-    // a latency to them to push them beyond currentTime.
-    // AudioContext.outputLatency is not yet implemented so we need to
-    // make a rough guess. Here we track the difference between contextTime
-    // and currentTime, ceil to the nearest 32-sample block and use that –
-    // until we detect a greater value.
+export function contextTimeAtTime(context, time = timeAtDomTime(context, performance.now())) {
+    const sampleRate = context.sampleRate || 48000;
+    const quantum    = 128 / sampleRate;
+    // 1 quantum headroom for render-quantum stepping and normal MIDI/JS delivery age
+    const headroom   = 1 * quantum;
+    const reported   = (context.baseLatency || 0) + (context.outputLatency || 0);
+    const maxDelay   = Math.max(MIN_MAX_DELAY, reported + 0.05);
 
-    const contextTime = stamps.contextTime;
-    const currentTime = context.currentTime;
-
-    if (context._outputLatency === undefined || currentTime - contextTime > context._outputLatency) {
-        const diffTime = currentTime - contextTime;
-        const blockTime = 32 / context.sampleRate;
-
-        // Cache outputLatency on the context as a stop-gap measure
-        context._outputLatency = Math.ceil(diffTime / blockTime) * blockTime;
-
-        // Let's keep tabs on how often this happens
-        print('Output latency changed to', Math.round(context._outputLatency * context.sampleRate) + ' samples (' + context._outputLatency.toFixed(3) + 's @ ' + context.sampleRate + 'Hz)');
+    let state = dejitterStates.get(context);
+    if (!state) {
+        state = createDejitterState(reported, quantum, headroom);
+        dejitterStates.set(context, state);
+    }
+    // Reset baseline if the audio output device changes (e.g. Bluetooth connected/disconnected)
+    else if (Math.abs(reported - state.reported) > quantum) {
+        state.reported  = reported;
+        state.delay     = ceilQuantum(reported + headroom, quantum);
+        state.underruns = 0;
     }
 
-    console.log('Soundstage: Estimated output latency', context._outputLatency);
-    return context._outputLatency;
+    // Refine delay from true instantaneous pipeline lead L = currentTime - speakerTime(now)
+    // whenever getOutputTimestamp() is fresh (discovers true latency on Safari, etc.)
+    const stamp = typeof context.getOutputTimestamp === 'function' ?
+        context.getOutputTimestamp() :
+        null ;
+
+    if (stamp && stamp.performanceTime > 0) {
+        const stampAge = performance.now() - stamp.performanceTime;
+        // Skip stale stamps (suspended context / stall) or unaligned mock clocks
+        if (stampAge >= -5 && stampAge < MAX_STAMP_AGE_MS) {
+            const speakerNow = stamp.contextTime + stampAge / 1000;
+            const lead       = context.currentTime - speakerNow;
+
+            // Only step delay up when remaining margin falls below 1 quantum (hysteresis
+            // avoids clock-jitter micro-creep), ignoring non-physical glitch readings
+            if (lead >= 0 && lead < maxDelay && lead + quantum > state.delay) {
+                const target = ceilQuantum(lead + headroom, quantum);
+                state.delay  = target < maxDelay ? target : maxDelay ;
+            }
+        }
+    }
+
+    // Apply constant delay so consecutive events land at their true sub-quantum offsets
+    const contextTime = time + state.delay;
+    const now         = context.currentTime;
+
+    if (contextTime < now) {
+        // Count underruns; a one-off GC/delivery stall clamps just this event without latching
+        state.underruns += 1;
+        if (state.underruns >= UNDERRUN_LIMIT) {
+            // Sustained underrun (e.g. slow USB-MIDI delivery): nudge delay gently by up to headroom
+            const deficit   = now - contextTime;
+            const step      = Math.min(ceilQuantum(deficit + quantum, quantum), headroom);
+            const next      = state.delay + step;
+            state.delay     = next < maxDelay ? next : maxDelay ;
+            state.underruns = 0;
+        }
+        // Clamp overdue event to currentTime so live attack transients are not chopped
+        return now;
+    }
+
+    // Decay leaky underrun counter on on-time events
+    if (state.underruns > 0) {
+        state.underruns = state.underruns > 0.5 ? state.underruns - 0.5 : 0 ;
+    }
+
+    return contextTime;
 }
-
-export function getInputLatency(context) {
-    if (context.inputLatency) {
-        console.log('Soundstage: input latency estimated from output latency');
-        return context.inputLatency;
-    }
-
-    const stamp = context.getOutputTimestamp();
-    return _getOutputLatency(stamp, context);
-}
-
-export function getOutputLatency(context) {
-    if (context.outputLatency) {
-        console.log('Soundstage: context native output latency', context.outputLatency);
-        return context.outputLatency;
-    }
-
-    const stamp = context.getOutputTimestamp();
-    return _getOutputLatency(stamp, context);
-}
-
-export function getContextTime(context, domTime) {
-    const stamp = context.getOutputTimestamp();
-    const time = stampTimeAtDomTime(stamp, domTime);
-    const outputLatency = _getOutputLatency(stamp, context);
-    return time + outputLatency;
-}
-
-export function getInputTime(context, domTime) {
-    const stamp = context.getOutputTimestamp();
-    const time = stampTimeAtDomTime(stamp, domTime);
-    // Just a guess that inpuLatency == outputLatency...
-    const inputLatency  = _getOutputLatency(stamp, context);
-    const outputLatency = _getOutputLatency(stamp, context);
-    return time + inputLatency + outputLatency;
-}
-
-/*
-getDejitterTime(context)
-Returns a time just ahead of context.currentTime that compensates
-for block jitter caused by cueing everything to currentTime.
-*/
-/*
-let discrepancy = 0;
-export function getDejitterTime(context) {
-    // FOR SOME REASON THERE IS a 200ms discrepancy betweeen this currentTime
-    // and the currentTime it is by the time the sequence starts, and I cant
-    // quite believe it. I mean, this should cause everything to be rendered...
-    //return context.currentTime;
-
-    const { currentTime, sampleRate } = context;
-    const stamp = context.getOutputTimestamp();
-    const diff  = currentTime - stamp.contextTime;
-
-    // A rolling diff that always chases the max
-    if (diff > discrepancy) {
-        print('Rolling latency', diff.toFixed(6), context.baseLatency, context.outputLatency);
-        discrepancy = diff > discrepancy ? diff : discrepancy ;
-    }
-
-    const time = stamp.contextTime + discrepancy + 128 / context.sampleRate;;
-
-    if (time < currentTime) {
-        console.log('Something is really wrong');
-    }
-
-    return time;
-
-/*
-    const time = stamp.contextTime
-        + getOutputLatency(context)
-        // 2 sample blocks compensation - Why 2? I don't know, but 1 is not enough
-        // WHY?? WHY? Do we have to add so much latency on? THIS IS A QUARTER OF A SECOND!!
-        + 10000 / context.sampleRate;
-
-    if (time < currentTime) {
-        console.warn('Dejitter time ahead of currentTime by', time - currentTime, currentTime.toFixed(3), time.toFixed(3));
-        time = currentTime;
-    }
-    else if (time > currentTime + 256 / sampleRate) {
-        console.warn('Dejitter time behind currentTime by', time - currentTime, currentTime.toFixed(3), time.toFixed(3));
-    }
-
-    return time ;*/
-/*}*/

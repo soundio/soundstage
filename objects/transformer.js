@@ -117,6 +117,6 @@ export default class Transformer extends StageObject {
         const outputs = { size: 2 };
 
         // Initialise StageObject with default settings merged with data
-        super(transport, assign({}, defaults, data), inputs, outputs);
+        super(transport, assign({}, defaults, data), outputs);
     }
 }

@@ -12,7 +12,7 @@ const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 
 
 /**
-SequenceObject(transport, data = {}, inputs = 1)
+SequenceObject(transport, data = {})
 
 A `StageObject` that mixes in `Sequence` (`.events`, `.sequences`, `.add()`,
 `.createEvent()`, `.createSequence()`, `.getSequence()`, etc.) with built-in
@@ -44,7 +44,7 @@ export default class SequenceObject extends StageObject {
     // Local stop/cue beat so .start() without beat resumes where playback left off
     #beat = 0;
 
-    constructor(transport, data = {}, inputs = 1) {
+    constructor(transport, data = {}) {
         const { events = [], sequences = [], ...rest } = data;
 
         // Create private playback pipeline (sequence reference bound right after super())
@@ -53,7 +53,7 @@ export default class SequenceObject extends StageObject {
         const sequencer  = new Sequencer(transport, identifier, eventsBuf, null, 0);
 
         // Initialise StageObject on prototype chain, exposing #sequencer as output(0)
-        super(transport, rest, inputs, { 0: sequencer });
+        super(transport, rest);
 
         this.#events     = eventsBuf;
         this.#identifier = identifier;
@@ -63,9 +63,12 @@ export default class SequenceObject extends StageObject {
         // Mix in Sequence (.events, .sequences) and bind sequencer to this Sequence
         new Sequence(events, sequences, this);
         sequencer.sequence = this;
+        sequencer.object   = this;
+        sequencer.io       = 0;
 
-        // Define non-enumerable timestamps read by StatusSignal
+        // Define non-enumerable output 0 (#sequencer) and timestamps read by StatusSignal
         define(this, {
+            0:         { value: sequencer },
             startTime: { value: undefined, writable: true },
             stopTime:  { value: undefined, writable: true }
         });
@@ -82,10 +85,15 @@ export default class SequenceObject extends StageObject {
 
     /**
     .status
-    Reactive playback status (`'idle'`, `'cued'`, or `'running'`).
+    Reactive playback status (`'idle'`, `'cued'`, `'running'`, or `'done'`).
     **/
     get status() {
-        return this.#status.value;
+        return this.#status === 'done' ? 'done' : this.#status.value;
+    }
+
+    // TEMPORARY support stopable setting done status
+    set status(value) {
+        if (value === 'done') this.#status = value;
     }
 
     /**

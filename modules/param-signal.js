@@ -1,12 +1,12 @@
 import Signal, { TimedSignal } from 'fn/signal.js';
-import { t60 } from './constants.js';
-import { schedule } from './param.js';
+//import { t60 } from './constants.js';
+//import { schedule } from './param.js';
 
 
 /**
 ParamSignal(name, object)
-A signal that wraps an AudioParam and remains invalid until some time in the
-future after a call to `invalidateUntil(time)`.
+A signal that wraps an AudioParam and remains invalid until `time` after a
+call to `invalidateUntil(time)`.
 **/
 
 export default class ParamSignal extends TimedSignal {

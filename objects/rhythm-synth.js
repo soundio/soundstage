@@ -51,7 +51,7 @@ export default class RhythmSynth extends StageObject {
             size: 1
         };
         const outputs = { size: 1 };
-        super(transport, undefined, inputs, outputs);
+        super(transport, undefined, outputs);
 
         this.duration = data.duration || 1;
         this.events   = data.events;

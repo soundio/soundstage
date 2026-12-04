@@ -128,7 +128,12 @@ export default class Playable extends id {
     This property is not enumerable.
     **/
     get status() {
-        return this.#status.value;
+        return this.#status === 'done' ? 'done' : this.#status.value;
+    }
+
+    // TEMPORARY support stopable setting done status
+    set status(value) {
+        if (value === 'done') this.#status = value;
     }
 
     /**
@@ -138,14 +143,6 @@ export default class Playable extends id {
     static reset(object) {
         object.startTime = undefined;
         object.stopTime  = undefined;
-
-        // Tell owner of this playable the game's up
-        const onstopped = object.onstopped;
-        if (onstopped) {
-            object.onstopped = undefined;
-            onstopped(object);
-        }
-
         return object;
     }
 

@@ -12,7 +12,7 @@ export default class Metronome extends NodeObject {
     #playstream;
 
     constructor(transport, data) {
-        super(transport, data, 'tick', 0, 0);
+        super(transport, data, 'tick', 0);
 
         // Mix in .start(), .stop(), .status
         new Playable(transport.context, this);

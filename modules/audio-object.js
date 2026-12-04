@@ -1,6 +1,6 @@
 
 /**
-AudioObject(transport, data, inputs = 1, outputs = 0)
+AudioObject(transport, data, outputs = 0)
 Intended to be subclassed, `AudioObject` provides `.connect()`, `.disconnect()`
 and `AudioObject.getConnections(object)` which returns an array of tracked
 connections.
@@ -13,9 +13,9 @@ const define = Object.defineProperties;
 export default class AudioObject extends StageObject {
     #connections = [];
 
-    constructor(transport, data, inputs = 1, outputs = 0) {
-        // Forward initial data and IO declarations
-        super(transport, data, inputs, outputs);
+    constructor(transport, data, outputs = 0) {
+        // Forward initial data and output declarations
+        super(transport, data, outputs);
     }
 
     /**

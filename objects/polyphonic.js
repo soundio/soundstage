@@ -25,6 +25,7 @@ inherited from Graph.
 **/
 
 import isDefined        from 'fn/is-defined.js';
+import Stream           from 'fn/stream/stream.js';
 import Pool             from '../modules/pool.js';
 import AudioObject      from '../modules/audio-object.js';
 import { connect, disconnect } from '../modules/connect.js';
@@ -80,7 +81,7 @@ export default class Polyphonic extends AudioObject {
     #ready = Promise.resolve();
 
     constructor(transport, data = {}) {
-        super(transport, undefined, 1, 0);
+        super(transport, undefined, 0);
 
         const { context } = transport;
 
@@ -180,6 +181,8 @@ export default class Polyphonic extends AudioObject {
 
     // Choke a victim voice on its owner and disconnect right away if already idle
     static #chokeVictim(owner, victim, time) {
+        // Clear note id so stale stops cannot touch a choked victim
+        victim.id = 0;
         victim.choke(time);
         choked.add(victim);
         if (Monophonic.isIdle(victim)) owner.#disconnectVoice(victim);
@@ -290,7 +293,7 @@ export default class Polyphonic extends AudioObject {
         this.#voice = object;
 
         // Preload voice node resources e.g. SampleMap src/buffers
-        const context = this.transport.context;
+        const context = this.context;
         const loads   = [];
         if (object && object.nodes) {
             for (const id in object.nodes) {
@@ -312,15 +315,15 @@ export default class Polyphonic extends AudioObject {
     }
 
     /**
-    .start(time, note = 60, gain = 1, offset = 0)
+    .start(time, note = 60, gain = 1, offset = 0, id = 0)
     Checks out an idle voice from the pool (stealing the lowest-priority active
     voice when the module-level `Polyphonic.maxVoices` cap is reached), starts
-    it at `time`, and returns it.
+    it at `time`, stamps it with `id` and `note`, and returns it.
     **/
-    start(time = this.transport.context.currentTime, note = 60, gain = 1, offset = 0) {
-        const context = this.transport.context;
+    start(time = this.context.currentTime, note = 60, gain = 1, offset = 0, id = 0) {
+        const context = this.context;
 
-        // Prune any retired EOL voices that have finished playing
+        // Prune finished EOL voices and displace any active voice sharing a duplicate u8 id
         let n = this.#monophonics.length;
         while (n--) {
             const v = this.#monophonics[n];
@@ -329,6 +332,13 @@ export default class Polyphonic extends AudioObject {
                 this.#disconnectVoice(v);
                 v.destroy();
                 this.#monophonics.splice(n, 1);
+                continue;
+            }
+
+            // Displace duplicate u8 note id (removable once note ids become u32)
+            if (id && v.id === id) {
+                v.id = 0;
+                if (!Monophonic.isIdle(v)) v.stop(time);
             }
         }
 
@@ -377,33 +387,45 @@ export default class Polyphonic extends AudioObject {
         // Ensure voice is unmarked from choked, wired into the graph, and started
         choked.delete(monophonic);
         this.#connectVoice(monophonic);
+        monophonic.id   = id;
         monophonic.name = note;
         return monophonic.start(time, note, gain, offset);
     }
 
     /**
-    .stop(time, note)
+    .stop(time, note, gain, id)
 
-    Stops the first playing voice node found to match `note`. Provided as a
-    convenience: normally voice nodes are stopped using their own `.stop()`
-    method.
+    Stops the active voice matching `id` (when `id` is non-zero), stops all
+    active voices when neither `id` nor `note` is given, or stops the first
+    active voice matching `note` (for unaddressed MIDI note-off events).
 
     Returns this.
     **/
-    stop(time, note, gain) {
-        time = time || this.transport.context.currentTime;
+    stop(time = this.context.currentTime, note, gain, id) {
+        const pool = this.#monophonics;
 
-        // Stop all active notes
-        if (!isDefined(note)) {
-            this.#monophonics.forEach((monophonic) => {
-                if (monophonic.status !== 'idle') monophonic.stop(time);
-            });
+        // Addressed note stop: match the active voice stamped with id
+        if (id) {
+            for (let i = 0; i < pool.length; i++) {
+                const voice = pool[i];
+                if (voice.id !== id || Monophonic.isIdle(voice)) continue;
+                voice.stop(time);
+                break;
+            }
             return this;
         }
 
-        if (note === undefined) return this;
+        // Stop all active notes when neither id nor note is given
+        if (!isDefined(note)) {
+            for (let i = 0; i < pool.length; i++) {
+                const voice = pool[i];
+                if (!Monophonic.isIdle(voice)) voice.stop(time);
+            }
+            return this;
+        }
 
-        const monophonic = this.#monophonics.find((monophonic) =>
+        // Unaddressed stop (e.g. raw MIDI noteoff, id === 0): match first active voice by note
+        const monophonic = pool.find((monophonic) =>
             monophonic.name === note
             && monophonic.startTime !== undefined
             && (monophonic.stopTime === undefined || monophonic.stopTime > time)
@@ -424,7 +446,7 @@ export default class Polyphonic extends AudioObject {
 
     destroy() {
         super.destroy();
-        const set = instances.get(this.transport.context);
+        const set = instances.get(this.context);
         if (set) set.delete(this);
         if (this.#frames) this.#frames.stop();
         this.#pitch.stop();
@@ -436,6 +458,18 @@ export default class Polyphonic extends AudioObject {
         this.#monophonics.forEach((monophonic) => monophonic.destroy());
         this.#monophonics.length = 0;
         return this;
+    }
+
+    [Stream.$stop](time = this.context.currentTime) {
+        const pool = this.#monophonics;
+        for (let i = 0; i < pool.length; i++) {
+            const voice = pool[i];
+            // Skip idle voices and voices whose scheduled release has already passed
+            if (Monophonic.isIdle(voice) || time >= voice.releaseTime) continue;
+            voice.stop(time);
+        }
+
+        return super[Stream.$stop]();
     }
 
     /**

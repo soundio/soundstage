@@ -20,6 +20,6 @@ export default class AudioIn extends NodeObject {
     constructor(transport, data = {}) {
         // Create the node and pass it to NodeObject
         const node = createInputSplitter(transport.context);
-        super(transport, data, node, 0, 0);
+        super(transport, data, node, 0);
     }
 }

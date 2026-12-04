@@ -18,10 +18,9 @@ export default class RTCIn extends StageObject {
     #activeConnection = null;
     
     constructor(transport, data = {}) {
-        const inputs  = { size: 0 };
         const outputs = { size: 1 };
 
-        super(transport, data, inputs, outputs);
+        super(transport, data, outputs);
         
         // Join signaling room
         this.roomId = data.roomId || 'soundstage-default';

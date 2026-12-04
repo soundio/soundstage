@@ -4,91 +4,49 @@ import Signal            from 'fn/signal.js';
 import Stream            from 'fn/stream/stream.js';
 import isMutableProperty from 'fn/is-mutable-property.js';
 import toDashCase        from 'fn/to-dash-case.js';
-import DefaultInput      from './object/default-input.js';
+import { TYPES }         from 'sequence/modules/event/types.js';
+import { CURVES }        from 'sequence/modules/event/curves.js';
+import { NOTE_ADDRESS, unpackParam, unpackCurve } from 'sequence/modules/event/address.js';
+import { toParamName }   from 'sequence/modules/event/params.js';
+import { t60 }           from './constants.js';
+import Event             from './events/event.js';
 import enumerableToJSON  from './object/enumerable-to-json.js';
 import ParamSignal       from './param-signal.js';
-import { IO, toInOutNumber, toInOutName } from './io.js';
-import { isAudioParamLike, isAudioParam } from './param.js';
+import { isAudioParamLike, isAudioParam, schedulers } from './param.js';
 
 
 const define = Object.defineProperties;
 
-// Hot pass-through stream used for lazily-created monitor outputs
-class PassStream extends Stream {
-    push(value) {
-        Stream.push(this, value);
-    }
-}
-
-
-function createInOut(object, id, isInput) {
-    return isInput && id === 0 ?
-        new DefaultInput(object.transport && object.transport.context, object) :
-        new Stream() ;
-}
-
-function registerInOutStream(object, map, id, stream) {
-    stream.object = object;
-    stream.io     = id;
-    map.set(id, stream);
-}
-
-function initInOuts(object, map, spec, isInput) {
-    if (!spec) return;
-
-    if (typeof spec === 'number') {
-        const count = spec > 256 ? 256 : spec;
-        for (let id = 0; id < count; id++) {
-            registerInOutStream(object, map, id, createInOut(object, id, isInput));
-        }
-        return;
-    }
-
-    if (Array.isArray(spec)) {
-        for (let i = 0; i < spec.length; i++) {
-            const id = toInOutNumber(spec[i]);
-            registerInOutStream(object, map, id, createInOut(object, id, isInput));
-        }
-        return;
-    }
-
-    if (typeof spec === 'object') {
-        for (const [key, value] of Object.entries(spec)) {
-            // Ignore legacy metadata keys from pre-registry objects
-            if (key === 'size' || key === 'names') continue;
-            if (!value) continue;
-
-            const id     = toInOutNumber(key);
-            const stream = value === true ?
-                createInOut(object, id, isInput) :
-                value ;
-
-            registerInOutStream(object, map, id, stream);
-        }
-    }
-}
-
 
 /**
-StageObject(transport, data, inputs = 1, outputs = 1)
+StageObject(transport, data, outputs = 0)
 
-Base class for objects in a Soundstage graph. Event inputs and outputs are
-declared explicitly and addressed by 1-byte IO number or registered name
-(see `modules/io.js`):
-
-- `inputs` / `outputs` may be:
-  - an array of IO names/numbers, e.g. `['default', 'chords']`
-  - an object mapping IO names/numbers to stream instances (or `true` for default),
-    e.g. `{ default: customInput, clock: clockStream }`
-  - a count (`0`, `1`, ...) for compatibility (`1` declares `'default'` / `0`)
+Base class for objects in a Soundstage graph. Extends `Stream.Consumer` so the
+object itself is its default event input (`.push(event)`). Event outputs are
+created on non-enumerable numeric properties (`this[0]`, `this[1]`, ...) when
+`outputs > 0`, plus a lazy `.monitor` stream tapping pushed events.
 **/
 
-export default class StageObject {
-    #inputs  = new Map();
-    #outputs = new Map();
-    #parameters;
+function createOutputStream(name, object) {
+    const stream = new Stream();
+    stream.object = object;
+    stream.io     = name;
+    return stream;
+}
 
-    constructor(transport, data, inputs = 1, outputs = 1) {
+export default class StageObject extends Stream.Consumer {
+    #parameters;
+    #monitor;
+
+    get monitor() {
+        return this.#monitor || (
+            this.#monitor = createOutputStream('monitor', this)
+        );
+    }
+
+    constructor(transport, data, outputs = 0) {
+        super();
+
         define(this, {
             // Define type as an immutable property
             type: { value: toDashCase(this.constructor.name), enumerable: true },
@@ -96,15 +54,115 @@ export default class StageObject {
             // from properties, the property must be writable or configurable.
             // TODO: Really this is a problem that should be addressed in
             // fn/data.js, but there is not a good answer to this...
-            transport: { value: transport, configurable: true }
+            transport: { value: transport, configurable: true },
+            context:   { value: transport.context, configurable: true }
         });
 
-        // Declare event input and output streams
-        initInOuts(this, this.#inputs,  inputs,  true);
-        initInOuts(this, this.#outputs, outputs, false);
+        // Outputs on non-enumerable numbered indexes
+        while (outputs--) define(this, {
+            [outputs]: { value: createOutputStream(outputs, this) }
+        });
 
         // Apply initial data
         if (data) StageObject.assign(this, data);
+    }
+
+    /**
+    .push(event)
+    Dispatches a pooled `Event` view in AudioContext time onto this object:
+    - `start`   -> `this.start(time, pitch, gain, offset, id)`
+    - `stop`    -> `this.stop(time, pitch, gain, id)`
+    - `control` -> AudioParam scheduler or property assignment
+    **/
+    push(event) {
+        let time = event[0];
+
+        switch (event[1]) {
+            case TYPES.start: {
+                // Skip targets that cannot start notes
+                if (typeof this.start !== 'function') {
+                    console.warn(`StageObject dropped event ${ event }, cannot call .start()`);
+                    break;
+                }
+
+                const context = this.context;
+                const pitch   = event[2];
+                const gain    = event[3];
+                const id      = event.events.u8[Event.BYTES * event.index + 23];
+
+                // If time is before currentTime, clamp to currentTime and pass offset
+                const offset = time < context.currentTime ?
+                    context.currentTime - time :
+                    0 ;
+                if (offset) time = context.currentTime;
+
+                // Forward id so instruments manage their own voice lifecycle
+                this.start(time, pitch, gain, offset, id);
+
+                // Push to monitor stream
+                if (this.#monitor) Stream.push(this.#monitor, event);
+                break;
+            }
+
+            case TYPES.stop: {
+                // Skip targets that cannot stop notes
+                if (typeof this.stop !== 'function') {
+                    console.warn(`StageObject dropped event ${ event }, cannot call .stop()`);
+                    break;
+                }
+
+                const pitch = event[2];
+                const gain  = event[3];
+                const id    = event.events.u8[Event.BYTES * event.index + 23];
+
+                // Forward id (id > 0 for addressed voice stop, id === 0 for pitch-matched MIDI stop)
+                this.stop(time, pitch, gain, id);
+
+                // Push to monitor stream
+                if (this.#monitor) Stream.push(this.#monitor, event);
+                break;
+            }
+
+            case TYPES.control: {
+                const addr = event[2];
+                // Reserved note-id control (0xFF00..0xFFFF) — per-note expression
+                if (addr >= NOTE_ADDRESS) break;
+
+                // Ignore unknown object properties
+                const name = toParamName(unpackParam(addr));
+                if (!name || !(name in this)) {
+                    console.warn(`StageObject dropped event ${ event }, no property .${ name }`);
+                    break;
+                }
+
+                const curve    = unpackCurve(addr);
+                const value    = event[3];
+                const duration = event[4];
+                const param    = this[name];
+
+                // Schedule AudioParam automation and invalidate its signal
+                if (isAudioParamLike(param)) {
+                    // Ignore curve events until pre-registered curve ids exist
+                    if (curve === CURVES.curve) break;
+                    // Schedule automation
+                    schedulers[curve](param, time, value, duration);
+                    // Update reactive data
+                    if (param.signal) {
+                        param.signal.invalidateUntil(
+                            curve === CURVES.target ?
+                                time + duration * t60 :
+                                time + duration
+                        );
+                    }
+                }
+                // Plain property: only 'set' assignments apply
+                else if (curve === CURVES.set) this[name] = value;
+
+                // Push to monitor stream
+                if (this.#monitor) Stream.push(this.#monitor, event);
+                break;
+            }
+        }
     }
 
     /**
@@ -122,6 +180,9 @@ export default class StageObject {
         // Pick up all enumerable properties
         let name, value, type, signal;
         for (name in this) {
+            // Skip fn/stream negative input keys (-1, -2, ...)
+            if (name[0] === '-') continue;
+
             value = this[name];
             type  = typeof value;
 
@@ -132,7 +193,7 @@ export default class StageObject {
 
             // It's an AudioParam
             if (value && isAudioParamLike(value)) {
-                signal = new ParamSignal(this.transport.context, value);
+                signal = new ParamSignal(this.context, value);
                 signal.name = name;
             }
             // It's a property
@@ -148,71 +209,22 @@ export default class StageObject {
         return parameters;
     }
 
-    /**
-    .inputs
-    Returns an array of declared input names.
-    **/
-    get inputs() {
-        return Array.from(this.#inputs.keys(), toInOutName);
-    }
-
-    /**
-    .outputs
-    Returns an array of declared output names.
-    **/
-    get outputs() {
-        return Array.from(this.#outputs.keys(), toInOutName);
-    }
-
-    /**
-    .input(i = 0)
-    Returns the declared input stream for `i` (1-byte IO number or registered
-    name), or `null` if no such input is declared.
-    **/
-    input(i = 0) {
-        return this.#inputs.get(toInOutNumber(i)) || null;
-    }
-
-    /**
-    .output(o = 0)
-    Returns the declared output stream for `o` (1-byte IO number or registered
-    name), or `null` if no such output is declared.
-    **/
-    output(o = 0) {
-        const id   = toInOutNumber(o);
-        let stream = this.#outputs.get(id);
-
-        // Lazily expose 'monitor' (25) as a pass-through tap of input(0) when not explicitly declared
-        if (!stream && id === IO.monitor) {
-            const input = this.#inputs.get(0);
-            if (input) {
-                stream = new PassStream();
-                registerInOutStream(this, this.#outputs, id, stream);
-                input.pipe(stream);
-            }
-        }
-
-        return stream || null;
-    }
-
     destroy() {
-        for (const stream of this.#inputs.values())  if (stream.stop) stream.stop();
-        for (const stream of this.#outputs.values()) if (stream.stop) stream.stop();
-        this.#inputs.clear();
-        this.#outputs.clear();
+        // Detach upstream inputs from this consumer
+        this[Stream.$stop]();
+
+        // Stop numbered output streams
+        let n = -1;
+        while (this[++n]) this[n][Stream.$stop]();
+
+        // Stop lazy monitor stream if created
+        if (this.#monitor) this.#monitor[Stream.$stop]();
+
         return this;
     }
 
     toJSON() {
         return enumerableToJSON(this);
-    }
-
-    static getInputs(object) {
-        return object.#inputs;
-    }
-
-    static getOutputs(object) {
-        return object.#outputs;
     }
 
     static assign(object, data) {
@@ -249,3 +261,9 @@ export default class StageObject {
         return object;
     }
 }
+
+// Mask Stopable.prototype.stop so non-playable StageObjects (Gain, Filter, etc.)
+// do not treat incoming note-off events as stream teardown; use [Stream.$stop]() / destroy()
+define(StageObject.prototype, {
+    stop: { value: undefined, writable: true, configurable: true }
+});

@@ -20,7 +20,7 @@ export default class Mix extends AudioObject {
     #mute  = false;
 
     constructor(transport, data = {}) {
-        super(transport, undefined, 1, 0);
+        super(transport, undefined, 0);
 
         const { context } = transport;
         const input  = this.#input  = new GainNode(context);

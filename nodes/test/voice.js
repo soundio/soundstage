@@ -586,7 +586,7 @@ Deno.test('Polyphonic.maxVoices enforces a module-level budget across multiple P
     }
 });
 
-Deno.test('DefaultInput ignores stale stop events for voices stolen and recycled by Polyphonic.maxVoices', () => {
+Deno.test('Polyphonic ignores stale stop events for voices stolen and recycled by Polyphonic.maxVoices', () => {
     const prevMax   = Polyphonic.maxVoices;
     const context   = createMockContext(0);
     const frames    = new Stream();
@@ -607,26 +607,25 @@ Deno.test('DefaultInput ignores stale stop events for voices stolen and recycled
                 connections: [['osc', 'output']]
             }
         });
-        const input = poly.input(0);
 
         // Note 1 (id=1) at 0.0s and Note 2 (id=2) at 0.1s fill the 2-voice cap
-        send(input, events.writeStart(0.0, 1, 60, 0.5, 0, 1));
-        send(input, events.writeStart(0.1, 1, 64, 0.5, 0, 2));
+        send(poly, events.writeStart(0.0, 1, 60, 0.5, 0, 1));
+        send(poly, events.writeStart(0.1, 1, 64, 0.5, 0, 2));
         is(poly.activeCount, 2);
 
         // Note 3 (id=3) at 0.2s steals and reuses Note 1's voice
-        send(input, events.writeStart(0.2, 1, 67, 0.5, 0, 3));
+        send(poly, events.writeStart(0.2, 1, 67, 0.5, 0, 3));
         is(poly.activeCount, 2);
         is(poly.poolSize, 2);
 
         // Delayed stop for stolen Note 1 (id=1) at 0.25s MUST NOT stop Note 3!
-        send(input, events.writeStop(0.25, 1, 60, 0, 0, 1));
+        send(poly, events.writeStop(0.25, 1, 60, 0, 0, 1));
         context.currentTime = 0.5;
         // Both Note 2 and Note 3 are still held (neither was stopped)
         is(poly.activeCount, 2);
 
         // Note 3's own stop (id=3) at 0.6s stops Note 3 normally (release ends at 0.8s)
-        send(input, events.writeStop(0.6, 1, 67, 0, 0, 3));
+        send(poly, events.writeStop(0.6, 1, 67, 0, 0, 3));
         context.currentTime = 0.85;
         is(poly.activeCount, 1);
 
@@ -1085,7 +1084,7 @@ Deno.test('Monophonic.reset() delegates to child SampleMap.reset()', async () =>
     }
 });
 
-Deno.test('Polyphonic exposes output gain as .gain without shadowing StageObject.output()', () => {
+Deno.test('Polyphonic exposes output gain as .gain and lazy .monitor stream', () => {
     const context   = createMockContext(0);
     const transport = { context, frames: new Stream() };
     const poly      = new Polyphonic(transport, {
@@ -1096,10 +1095,12 @@ Deno.test('Polyphonic exposes output gain as .gain without shadowing StageObject
         }
     });
 
-    // .gain exposes the output GainNode AudioParam and .output('monitor') works unshadowed
+    // .gain exposes the output GainNode AudioParam and .monitor exposes a lazy Stream
     is(poly.gain.value, 0.75);
-    is(typeof poly.output, 'function');
-    is(poly.output('monitor') instanceof Stream, true);
+    is(poly[0], undefined);
+    is(poly.monitor instanceof Stream, true);
+    is(poly.monitor.object, poly);
+    is(poly.monitor.io, 'monitor');
 
     poly.destroy();
 });
@@ -1143,4 +1144,83 @@ Deno.test('Monophonic.releaseTime guards late stops, clamps on choke(), and clea
     is(voice.stopTime, 2.2);
 
     voice.destroy();
+});
+
+Deno.test('Polyphonic tracks voices by note id, displaces duplicate u8 ids, reschedules earlier stops, and stops on [Stream.$stop]()', () => {
+    const context   = createMockContext(0);
+    const frames    = new Stream();
+    const transport = { context, frames };
+    const events    = new Events();
+
+    const send = (target, idx) => {
+        const ev = events.at(idx);
+        target.push(ev);
+        ev.release();
+    };
+
+    const poly = new Polyphonic(transport, {
+        voice: {
+            nodes:       { osc: { type: 'tone', data: { attack: 0, release: 0.2 } } },
+            connections: [['osc', 'output']]
+        }
+    });
+
+    // Two overlapping same-pitch notes with distinct ids (1 and 2)
+    send(poly, events.writeStart(0.0, 1, 60, 0.5, 0, 1));
+    send(poly, events.writeStart(0.1, 1, 60, 0.6, 0, 2));
+    is(poly.activeCount, 2);
+
+    // Stopping id=1 at 0.5s, then rescheduling earlier to 0.3s, leaves id=2 held
+    send(poly, events.writeStop(0.5, 1, 60, 0, 0, 1));
+    send(poly, events.writeStop(0.3, 1, 60, 0, 0, 1));
+    // Late stop at 0.4s after 0.3s release is ignored
+    send(poly, events.writeStop(0.4, 1, 60, 0, 0, 1));
+    context.currentTime = 0.55; // past 0.3 + 0.2 release tail, before 0.5 + 0.2
+    is(poly.activeCount, 1);
+
+    // Duplicate u8 id=2 at 0.6s displaces old id=2 (stops it at 0.6s -> idle after 0.8s)
+    send(poly, events.writeStart(0.6, 1, 64, 0.7, 0, 2));
+    is(poly.activeCount, 2);
+    context.currentTime = 0.85;
+    is(poly.activeCount, 1);
+
+    // [Stream.$stop](1.0) stops remaining active voice at 1.0s and marks Polyphonic 'done'
+    poly[Stream.$stop](1.0);
+    is(poly.status, 'done');
+    context.currentTime = 1.25;
+    is(poly.activeCount, 0);
+
+    poly.destroy();
+});
+
+Deno.test('Polyphonic[Stream.$stop]() defaults to context.currentTime, skips elapsed releases, and cuts future-cued voices', () => {
+    const context   = createMockContext(1.0);
+    const frames    = new Stream();
+    const transport = { context, frames };
+    const poly      = new Polyphonic(transport, {
+        voice: {
+            nodes:       { osc: { type: 'tone', data: { attack: 0, release: 0.2 } } },
+            connections: [['osc', 'output']]
+        }
+    });
+
+    // Voice 1 already idle by 1.5s; voice 2 releasing since 1.4s (still tailing); voice 3 cued to stop at 2.0s
+    const v1 = poly.start(1.1, 60, 0.5, 0, 1);
+    const v2 = poly.start(1.1, 64, 0.5, 0, 2);
+    const v3 = poly.start(1.1, 67, 0.5, 0, 3);
+    poly.stop(1.2, 60, 0, 1);
+    poly.stop(1.4, 64, 0, 2);
+    poly.stop(2.0, 67, 0, 3);
+
+    // Omitting time defaults to context.currentTime (1.5s)
+    context.currentTime = 1.5;
+    poly[Stream.$stop]();
+    is(poly.status, 'done');
+
+    // Elapsed release (1.2s) and already-past release (1.4s <= 1.5s) stay untouched; future release (2.0s) is cut to 1.5s
+    is(v1.releaseTime, 1.2);
+    is(v2.releaseTime, 1.4);
+    is(v3.releaseTime, 1.5);
+
+    poly.destroy();
 });
